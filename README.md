@@ -5,9 +5,9 @@
 
 ## 升级与数据
 
-前后端请配套使用正式 Calcit 与 `@calcit/procs` **0.44.0**。服务端需事先安装声明依赖，并准备匹配的 std 0.2.58 和 WSS 0.2.46 原生库。原部署工作流复制文件，依赖安装和进程切换由服务器运维完成。升级时同步切换前后端并刷新旧页面。
+前后端请配套使用正式 Calcit 与 `@calcit/procs` **0.53.0**。服务端需事先安装声明依赖，并准备匹配的 std 0.2.65 和 WSS 0.2.51 原生库。原部署工作流复制文件，依赖安装和进程切换由服务器运维完成。升级时同步切换前后端并刷新旧页面。
 
-正式依赖图对齐 Cumulo Reel 0.3.9、WS-EDN 0.2.7 与 Recollect 0.3.10；前后端需配套更新。
+正式依赖图对齐 Cumulo Reel 0.3.17、WS-EDN 0.3.10 与 Recollect 0.3.18；前后端需配套更新。
 
 浏览器使用具名 union 区分本地表单、弹窗状态与服务端操作，服务端操作继续采用原匿名 Cirru EDN 编码。删除确认使用 Alerts 的具名派发入口。
 
@@ -27,7 +27,7 @@ Reel 的 Reset/Merge/Persist 仅在开发模式响应；Reset 保留当前连接
 
 ## 开发和检查
 
-使用 Node.js 24、Yarn 4.18.0、Caps 0.1.1。源码仅为 `calcit.cirru`，依赖为 `deps.cirru`。
+使用 Node.js 24、Yarn 4.18.0、Caps 0.1.2。源码仅为 `calcit.cirru`，依赖为 `deps.cirru`。
 修改 Snapshot 使用当前 CLI 的 query/tree/edit/config，批量写入先 dry-run 并携带 scoped revision。
 
 ```bash
@@ -46,7 +46,7 @@ CI 另按 browser/native 分区检查全部应用定义，复用发布版共享 
 回放同一组可移植数据契约；服务端持久化和认证测试在 native 执行。
 不新增项目专用检查脚本或并行启动依赖。
 
-CI 使用正式 0.44.0 的共享 runner 回放原数据契约，保留两侧类型检查、原生测试和构建。
+CI 使用正式 0.53.0 的共享 runner 回放原数据契约，保留两侧类型检查、原生测试和构建。
 
 `yarn watch-page` 显式监听前端编译；另行运行 Vite。
 隔离验收应将 Snapshot、manifest 和模块视图准备到临时目录，设置
