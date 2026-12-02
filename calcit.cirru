@@ -104,7 +104,7 @@
                   _ $ ws-send! $ schema/encode-op op
             , &unit
           :examples $ []
-          :schema $ quote $ Fn *dispatch-op (-> Unit) (:features :io :state)
+          :schema $ quote $ Fn schema/ClientOp (-> Unit) (:features :io :state)
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
             println "|Running mode:" $ if config/dev? |dev |release
