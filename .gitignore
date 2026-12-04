@@ -21,3 +21,4 @@ backups/
 timedrops.cirru
 .pnp.cjs
 .pnp.loader.mjs
+wasi-host/target
