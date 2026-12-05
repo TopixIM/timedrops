@@ -5,9 +5,9 @@
 
 ## 升级与数据
 
-前后端请配套使用正式 Calcit 与 `@calcit/procs` **0.58.2**。服务端需事先安装声明依赖，并准备匹配的 std 0.2.65 和 WSS 0.2.51 原生库。原部署工作流复制文件，依赖安装和进程切换由服务器运维完成。升级时同步切换前后端并刷新旧页面。
+前后端请配套使用正式 Calcit 与 `@calcit/procs` **0.60.0**。服务端通过 `caps` 自动构建 `calcit.std 0.2.72` 与 `calcit-wss 0.3.0` 原生库；原部署工作流复制文件，依赖安装和进程切换由服务器运维完成。升级时同步切换前后端并刷新旧页面。
 
-正式依赖图对齐 Cumulo Reel 0.3.17、WS-EDN 0.3.10 与 Recollect 0.3.18；前后端需配套更新。
+正式依赖图对齐 Cumulo Reel 0.3.19、WS-EDN 0.3.12 与 Recollect 0.3.22；WASI 实时服务端说明见 [docs/wasi-pilot.md](docs/wasi-pilot.md)。
 
 浏览器使用具名 union 区分本地表单、弹窗状态与服务端操作，服务端操作继续采用原匿名 Cirru EDN 编码。删除确认使用 Alerts 的具名派发入口。
 
@@ -36,8 +36,13 @@ yarn install --immutable
 caps verify --toolchain
 calcit --check-only
 calcit --entry server --check-only
+calcit --entry wasi-server --check-only
+calcit --entry wasi-host --check-only
 calcit fix --workflow strict --verify
 yarn test
+calcit --entry wasi-server test --require-match
+yarn build-wasi
+node scripts/check-wasi-realtime.mjs
 yarn compile-page
 yarn release-page
 ```
@@ -46,7 +51,7 @@ CI 另按 browser/native 分区检查全部应用定义，复用发布版共享 
 回放同一组可移植数据契约；服务端持久化和认证测试在 native 执行。
 不新增项目专用检查脚本或并行启动依赖。
 
-CI 使用正式 0.58.2 的共享 runner 回放原数据契约，保留两侧类型检查、原生测试和构建。
+CI 使用正式 0.60.0 的共享 runner 回放原数据契约，保留浏览器/原生/WASI 类型检查、测试、WASI 组件运行与构建。
 
 `yarn watch-page` 显式监听前端编译；另行运行 Vite。
 隔离验收应将 Snapshot、manifest 和模块视图准备到临时目录，设置
