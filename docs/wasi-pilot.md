@@ -4,7 +4,7 @@ Timedrops 在保留 `:default`（浏览器客户端）与 `:server`（原生服�
 
 ## 架构分层
 
-1. **生态共享模块**（`calcit 0.60.0`、`calcit.std 0.2.72`、`calcit-wss 0.3.0`、`cumulo-reel.calcit 0.3.19`、`recollect 0.3.22`）
+1. **生态共享模块**（`calcit 0.60.1`、`calcit.std 0.2.72`、`calcit-wss 0.3.0`、`cumulo-reel.calcit 0.3.19`、`recollect 0.3.22`）
    - `calcit.std.cirru-edn` 与 `calcit.std.pure`：提供 `EdnDoc` 解析、叶节点与映射格式化（`cat`、`join-spaces`），以及 Pure MD5 / 配色计算。
    - `recollect.edn-diff`：提供 `TwigVal` 投影、增量 `diff-client-twig` 与 `format-patch-frame`。
    - `cumulo-reel.core` 与 `cumulo-reel.realtime`：提供 `TypedReelState` 以及通用会话/用户/路由/消息结构与视图编码（`UserRecord`、`SessionRecord`、`RouterState`、`MessageRecord`、`twig-*`、`project-members`、`find-user-by-name`）。
