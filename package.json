@@ -9,7 +9,9 @@
     "release-page": "vite build --base=${VITE_BASE_URL:-./}",
     "watch-page": "calcit calcit.cirru js -w",
     "test": "calcit calcit.cirru --entry server test --require-match",
-    "run-server": "calcit calcit.cirru --entry server"
+    "run-server": "calcit calcit.cirru --entry server",
+    "build-wasi": "calcit calcit.cirru wasi --world realtime --entry wasi-server --emit-path .calcit/wasi-out/",
+    "run-wasi-server": "calcit calcit.cirru --entry wasi-host"
   },
   "repository": {
     "type": "git",
@@ -18,7 +20,7 @@
   "author": "jiyinyiyong",
   "license": "MIT",
   "dependencies": {
-    "@calcit/procs": "0.59.1",
+    "@calcit/procs": "0.60.0",
     "dayjs": "^1.11.10"
   },
   "devDependencies": {

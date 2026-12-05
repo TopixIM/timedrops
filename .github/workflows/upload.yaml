@@ -33,6 +33,10 @@ jobs:
         tools: calcit,caps
         caps-version: "0.1.2"
 
+    - uses: dtolnay/rust-toolchain@v1
+      with:
+        toolchain: 1.100.0
+
     - name: Enable Corepack
       run: |
         corepack enable
@@ -52,15 +56,19 @@ jobs:
         test "$(git hash-object calcit.cirru)" = "$source_blob"
         calcit calcit.cirru --check-only
         calcit calcit.cirru --entry server --check-only
+        calcit calcit.cirru --entry wasi-server --check-only
+        calcit calcit.cirru --entry wasi-host --check-only
         calcit --check-only --ns app.browser --ns app.client --ns app.comp.container --ns app.comp.dashboard --ns app.comp.kit --ns app.comp.login --ns app.comp.navigation --ns app.comp.profile --ns app.comp.timedrop --ns app.config --ns app.schema --ns app.style --summary-only --format edn
         calcit --entry server --check-only --ns 'app.$meta' --ns app.config --ns app.schema --ns app.server --ns app.twig.container --ns app.twig.user --ns app.updater --ns app.updater.router --ns app.updater.session --ns app.updater.timedrop --ns app.updater.user --summary-only --format edn
         yarn test
+        calcit calcit.cirru --entry wasi-server test --require-match
+        node scripts/check-wasi-realtime.mjs
 
     - name: Load released shared test runner
       uses: actions/checkout@v7.0.1
       with:
         repository: calcit-lang/calcit
-        ref: 0.59.1
+        ref: 0.60.0
         path: .calcit/core-test-tools
         persist-credentials: false
         sparse-checkout-cone-mode: false
