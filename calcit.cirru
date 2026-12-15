@@ -73,10 +73,10 @@
           :examples $ []
           :schema $ quote $ Ref (Option edn-diff/TwigVal)
         'connect! $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn connect! () (reset! *wire-store None) (reset! *store None)
+          :code $ quote $ defn connect! () (reset! *wire-store None) (reset! *store None) (render-app!)
             let
                 opened $ fn (event) (simulate-login!) &unit
-                closed $ fn (event) (reset! *wire-store None) (reset! *store None) (host/console-error! |Lost-connection) &unit
+                closed $ fn (event) (reset! *wire-store None) (reset! *store None) (render-app!) (host/console-error! |Lost-connection) &unit
               ws-edn.client/ws-connect-typed! (connection-url)
                 ws-edn.client/ClientConfig :retry-base-ms None :retry-max-ms None :retry-jitter None :heartbeat-timeout-ms None :class-mapper $ {}
                 ws-edn.client/ClientCallbacks :on-open (Some opened) :on-close (Some closed) :on-error None :on-data $ Some on-server-data
@@ -98,15 +98,17 @@
           :code $ quote $ defn dispatch! (action)
             match action
               (app.schema/LocalOp state-op)
-                match state-op
-                  (:login state)
-                    reset! *local-state $ assoc @*local-state :login state
-                  (:dashboard state)
-                    reset! *local-state $ assoc @*local-state :dashboard state
-                  (:confirm-remove id show?)
-                    let
-                        confirming $ :confirming @*local-state
-                      reset! *local-state $ assoc @*local-state :confirming $ if show? (.include confirming id) (.exclude confirming id)
+                do
+                  match state-op
+                    (:login state)
+                      reset! *local-state $ assoc @*local-state :login state
+                    (:dashboard state)
+                      reset! *local-state $ assoc @*local-state :dashboard state
+                    (:confirm-remove id show?)
+                      let
+                          confirming $ :confirming @*local-state
+                        reset! *local-state $ assoc @*local-state :confirming $ if show? (.include confirming id) (.exclude confirming id)
+                  render-app!
               (app.schema/Op op)
                 match op
                   (:effect/connect) (connect!)
@@ -119,8 +121,6 @@
             println "|Running mode:" $ if config/dev? |dev |release
             render-app!
             connect!
-            add-watch! *store :changes $ fn (store previous) (render-app!)
-            add-watch! *local-state :changes $ fn (states previous) (render-app!)
             on-page-touch $ fn () $ match @*store
               (:none) (connect!)
               (:some store) &unit
@@ -158,6 +158,7 @@
                                       decoded $ schema/decode-store candidate
                                     reset! *wire-store $ Some candidate
                                     reset! *store $ Some decoded
+                                    render-app!
                                 (:err error)
                                   raise $ edn-diff/twig-patch-error-message error
                       _ $ raise |Unsupported-server-message
@@ -170,7 +171,7 @@
                   show-hud! |error $ str error
             , &unit
           :examples $ []
-          :schema $ quote $ Fn EdnValue (-> Unit) (:features :js-ffi :state)
+          :schema $ quote $ Fn EdnValue (-> Unit) (:features :io :js-ffi :state)
         'reload! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn reload! ()
             let
@@ -178,10 +179,7 @@
               if
                 or (js-present? client-errors) (js-present? server-errors)
                 show-hud! |error $ str client-errors &newline server-errors
-                do (show-hud! |inactive nil) (remove-watch! *store :changes) (remove-watch! *local-state :changes) (clear-cache!) (render-app!)
-                  add-watch! *store :changes $ fn (store previous) (render-app!)
-                  add-watch! *local-state :changes $ fn (states previous) (render-app!)
-                  println |Code-updated
+                do (show-hud! |inactive nil) (clear-cache!) (render-app!) (println |Code-updated)
             , &unit
           :examples $ []
           :schema $ quote $ Fn (-> Unit) (:features :io :js-ffi :state)
@@ -763,6 +761,10 @@
             :members $ Map Number $ Option String
           :examples $ []
           :schema $ quote StructDef
+        'RouterWireValue $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion RouterWireValue Tag String
+          :examples $ []
+          :schema $ quote UnionDef
         'Session $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defstruct Session (:id Number)
             :user-id $ Option String
@@ -791,6 +793,10 @@
           :code $ quote $ defstruct TimedropInput (:time Number) (:text String)
           :examples $ []
           :schema $ quote StructDef
+        'TimedropWireValue $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion TimedropWireValue Number String
+          :examples $ []
+          :schema $ quote UnionDef
         'User $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defstruct User (:id String) (:name String)
             :nickname $ Option String
@@ -804,6 +810,22 @@
             :avatar $ Option String
           :examples $ []
           :schema $ quote StructDef
+        'WireOp $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum WireOp (:session/connect) (:session/disconnect)
+            :session/remove-message $ Map Tag String
+            :user/log-in $ Tuple String String
+            :user/sign-up $ Tuple String String
+            :user/log-out
+            :router/change $ Map Tag RouterWireValue
+            :timedrop/create-one $ Map Tag TimedropWireValue
+            :timedrop/remove-one String
+            :states (List EdnValue) EdnValue
+            :effect/connect
+            :reel/reset
+            :reel/merge
+            :effect/persist
+          :examples $ []
+          :schema $ quote EnumDef
         'database $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def database
             Db :sessions ({}) :users ({}) :timedrops $ {}
@@ -1178,33 +1200,35 @@
           :doc "|Legacy WebSocket encoding intentionally produces anonymous Cirru EDN enum values."
           :code $ quote $ defn encode-op (op)
             match op
-              (:session/connect) (:: :session/connect)
-              (:session/disconnect) (:: :session/disconnect)
+              (:session/connect) (WireOp :session/connect)
+              (:session/disconnect) (WireOp :session/disconnect)
               (:session/remove-message id)
-                :: :session/remove-message $ {} $ :id id
-              (:user/log-in credentials) (:: :user/log-in credentials)
-              (:user/sign-up credentials) (:: :user/sign-up credentials)
-              (:user/log-out) (:: :user/log-out)
+                WireOp :session/remove-message $ {} $ :id id
+              (:user/log-in credentials) (WireOp :user/log-in credentials)
+              (:user/sign-up credentials) (WireOp :user/sign-up credentials)
+              (:user/log-out) (WireOp :user/log-out)
               (:router/change route)
-                .fold (:title route)
-                  fn () $ :: :router/change $ {}
-                    :name $ :name route
-                  fn (title)
-                    :: :router/change $ {}
-                      :name $ :name route
-                      :title title
+                let
+                    empty-route $ assert-type ({}) (Map Tag RouterWireValue)
+                    base $ assoc empty-route :name $ :name route
+                  .fold (:title route)
+                    fn () $ WireOp :router/change base
+                    fn (title)
+                      WireOp :router/change $ assoc base :title title
               (:timedrop/create-one input)
-                :: :timedrop/create-one $ {}
-                  :time $ :time input
-                  :text $ :text input
-              (:timedrop/remove-one id) (:: :timedrop/remove-one id)
-              (:states cursor state) (:: :states cursor state)
-              (:effect/connect) (:: :effect/connect)
-              (:reel/reset) (:: :reel/reset)
-              (:reel/merge) (:: :reel/merge)
-              (:effect/persist) (:: :effect/persist)
+                let
+                    empty-td $ assert-type ({}) (Map Tag TimedropWireValue)
+                  WireOp :timedrop/create-one $ -> empty-td
+                    assoc :time $ :time input
+                    assoc :text $ :text input
+              (:timedrop/remove-one id) (WireOp :timedrop/remove-one id)
+              (:states cursor state) (WireOp :states cursor state)
+              (:effect/connect) (WireOp :effect/connect)
+              (:reel/reset) (WireOp :reel/reset)
+              (:reel/merge) (WireOp :reel/merge)
+              (:effect/persist) (WireOp :effect/persist)
           :examples $ []
-          :schema $ quote $ Fn Op (-> AnyEnum) (:open :reflect)
+          :schema $ quote $ Fn Op (-> WireOp)
         'normalize-optional-router-view $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn normalize-optional-router-view (raw)
             match raw
