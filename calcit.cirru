@@ -134,8 +134,8 @@
           :schema $ quote $ Fn (-> respo.dom/DomElement)
         'on-server-data $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn on-server-data (data)
-            try
-              match data
+            match
+              try-js $ match data
                 (:list items)
                   if
                     and
@@ -164,7 +164,8 @@
                       _ $ raise |Unsupported-server-message
                     raise |Unsupported-server-message
                 _ $ raise |Expected-server-message-list
-              fn (error)
+              (:ok _) &unit
+              (:err error)
                 let
                     show-hud! $ js-cast hud! $ Fn String (JsNullish String) (-> Unit) (:features :js-ffi)
                   host/console-error! $ str |Rejected-server-patch: error
@@ -196,12 +197,13 @@
               browser/storage-get $ :storage-key config/site
               (:none) &unit
               (:some content)
-                try
-                  match (edn:parse content)
+                match
+                  try-js $ match (edn:parse content)
                     (:ok parsed)
                       ws-send! $ schema/encode-op $ schema/Op :user/log-in (schema/decode-credentials parsed)
                     (:err msg) (raise msg)
-                  fn (error)
+                  (:ok _) &unit
+                  (:err error)
                     host/console-error! $ str |Invalid-saved-login: error
             , &unit
           :examples $ []
@@ -1455,7 +1457,7 @@
           :code $ quote $ defn get-backup-path! ()
             let
                 now $ calcit.std.date/extract-time $ get-time!
-              join-path calcit-dirname |backups
+              join-path $ [] calcit-dirname |backups
                 str $ .unwrap $ get now :month
                 str
                   .unwrap $ get now :day
@@ -1555,15 +1557,13 @@
                   (:connect sid)
                     dispatch! (schema/Op :session/connect) sid
                   (:message sid content)
-                    try
-                      dispatch! (parse-op content) sid
-                      fn (error) (eprintln |Rejected-client-operation sid error) &unit
+                    dispatch! (parse-op content) sid
                   (:disconnect sid)
                     do (swap! *client-caches dissoc sid)
                       dispatch! (schema/Op :session/disconnect) sid
                   (:blob sid payload) (eprintln |Unsupported-binary-message sid)
                 , &unit
-              .unwrap-or (get-env |TIMEDROPS_BIND_ADDRESS) |0.0.0.0
+              Some $ .unwrap-or (get-env |TIMEDROPS_BIND_ADDRESS) |0.0.0.0
           :examples $ []
           :schema $ quote $ Fn Number (-> FfiTask) (:features :io :state)
         'storage-file $ %{} 'CodeEntry (:doc |)
