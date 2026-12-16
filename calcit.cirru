@@ -880,12 +880,7 @@
           :tests $ []
             %{} 'TestEntry (:name |legacy-flat-map-and-nil-option)
               :code $ quote $ let
-                  text $ format-cirru-edn $ {}
-                    :users $ {} $ |u
-                      {} (:id |u) (:name |Ada) (:password |hash) (:nickname nil) (:avatar nil)
-                    :sessions $ {}
-                    :timedrops $ {} $ |t
-                      {} (:id |t) (:time 1000) (:text |first)
+                  text "|{} (:users ({} (|u ({} (:id |u) (:name |Ada) (:password |hash) (:nickname nil) (:avatar nil))))) (:sessions ({})) (:timedrops ({} (|t ({} (:id |t) (:time 1000) (:text |first)))))"
                   raw $ match (edn:parse text)
                     (:ok v) v
                     (:err msg) (raise msg)
