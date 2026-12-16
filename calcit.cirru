@@ -988,32 +988,30 @@
           :tests $ []
             %{} 'TestEntry (:name |checked-operation-wire-roundtrip)
               :code $ quote $ let
-                  original $ :: :timedrop/create-one $ {} (:time 1000) (:text |first)
-                  typed $ parse-op-text $ format-cirru-edn original
+                  original $ WireOp :timedrop/create-one $ {} (:time 1000) (:text |first)
+                  typed $ parse-op-text "|:: :timedrop/create-one $ {} (:time 1000) (:text |first)"
                 assert= original $ encode-op typed
                 assert=
                   Op :user/log-in $ assert-type ([] |Ada |secret) (Tuple String String)
-                  parse-op-text $ format-cirru-edn $ :: :user/log-in ([] |Ada |secret)
+                  parse-op-text "|:: :user/log-in $ [] |Ada |secret"
                 assert= true $ try
-                  do
-                    parse-op-text $ format-cirru-edn $ :: :user/log-in ([] |Ada)
-                    , false
+                  do (parse-op-text "|:: :user/log-in $ [] |Ada") false
                   fn (error) true
-                assert= (:: :reel/reset)
-                  encode-op $ parse-op-text $ format-cirru-edn (:: :reel/reset)
-                assert= (:: :reel/merge)
-                  encode-op $ parse-op-text $ format-cirru-edn (:: :reel/merge)
-                assert= (:: :effect/persist)
-                  encode-op $ parse-op-text $ format-cirru-edn (:: :effect/persist)
+                assert= (WireOp :reel/reset)
+                  encode-op $ parse-op-text "|:: :reel/reset"
+                assert= (WireOp :reel/merge)
+                  encode-op $ parse-op-text "|:: :reel/merge"
+                assert= (WireOp :effect/persist)
+                  encode-op $ parse-op-text "|:: :effect/persist"
               :tags $ #{} :migration :unit
             %{} 'TestEntry (:name |legacy-message-removal)
               :code $ quote $ let
                   operation $ Op :session/remove-message |msg
                   legacy "|:: :session/remove-message $ {} (:id |msg) (:index 2) (:time 1000) (:token |legacy)"
-                assert= operation $ parse-op-text $ format-cirru-edn (:: :session/remove-message |msg)
+                assert= operation $ parse-op-text "|:: :session/remove-message |msg"
                 assert= operation $ parse-op-text legacy
                 assert=
-                  :: :session/remove-message $ {} $ :id |msg
+                  WireOp :session/remove-message $ {} $ :id |msg
                   encode-op operation
                 assert= true $ try
                   do (parse-op-text "|:: :session/remove-message $ {} (:id 2)") false
