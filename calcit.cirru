@@ -505,9 +505,6 @@
         'on-submit $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn on-submit (username password signup?)
             fn (event dispatch!)
-              fn-type $ Fn respo.schema/RespoEvent
-                Fn app.schema/ClientOp $ -> Unit
-                -> Unit
               dispatch! $ let
                   credentials $ assert-type ([] username password) (Tuple String String)
                 if signup? (app.schema/Op :user/sign-up credentials) (app.schema/Op :user/log-in credentials)
@@ -895,20 +892,15 @@
                 assert= 1000 $ :time timedrop-value
                 assert= |first $ :text timedrop-value
               :tags $ #{} :migration :unit
-            %{} 'TestEntry (:name |reject-malformed-domain-data)
-              :code $ quote $ assert= true
-                try
-                  do
-                    let
-                        text $ format-cirru-edn $ {}
-                          :timedrops $ {} $ |t
-                            {} (:id |t) (:time |bad) (:text |first)
-                        raw $ match (edn:parse text)
-                          (:ok v) v
-                          (:err msg) (raise msg)
-                      decode-database raw
-                    , false
-                  fn (error) true
+            %{} 'TestEntry (:expect-trap "|Expected number") (:name |reject-malformed-domain-data)
+              :code $ quote $ let
+                  text $ format-cirru-edn $ {}
+                    :timedrops $ {} $ |t
+                      {} (:id |t) (:time |bad) (:text |first)
+                  raw $ match (edn:parse text)
+                    (:ok v) v
+                    (:err msg) (raise msg)
+                decode-database raw
               :tags $ #{} :migration :unit
         'decode-message $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn decode-message (raw)
@@ -996,9 +988,6 @@
                 assert=
                   Op :user/log-in $ assert-type ([] |Ada |secret) (Tuple String String)
                   parse-op-text "|:: :user/log-in $ [] |Ada |secret"
-                assert= true $ try
-                  do (parse-op-text "|:: :user/log-in $ [] |Ada") false
-                  fn (error) true
                 assert= (WireOp :reel/reset)
                   encode-op $ parse-op-text "|:: :reel/reset"
                 assert= (WireOp :reel/merge)
@@ -1015,14 +1004,16 @@
                 assert=
                   WireOp :session/remove-message $ {} $ :id |msg
                   encode-op operation
-                assert= true $ try
-                  do (parse-op-text "|:: :session/remove-message $ {} (:id 2)") false
-                  fn (_error) true
-                assert= true $ try
-                  do
-                    parse-op-text "|:: :session/remove-message $ {} (:id |msg) (|extension 2)"
-                    , false
-                  fn (_error) true
+              :tags $ #{} :migration :unit
+            %{} 'TestEntry (:expect-trap "|Expected 2-element credentials list")
+              :name |checked-operation-wire-roundtrip-short-credentials-traps
+              :code $ quote $ parse-op-text "|:: :user/log-in $ [] |Ada"
+              :tags $ #{} :migration :unit
+            %{} 'TestEntry (:expect-trap "|Expected string") (:name |legacy-message-removal-non-string-id-traps)
+              :code $ quote $ parse-op-text "|:: :session/remove-message $ {} (:id 2)"
+              :tags $ #{} :migration :unit
+            %{} 'TestEntry (:expect-trap |Invalid-message-removal-payload) (:name |legacy-message-removal-invalid-extension-traps)
+              :code $ quote $ parse-op-text "|:: :session/remove-message $ {} (:id |msg) (|extension 2)"
               :tags $ #{} :migration :unit
         'decode-optional-string $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn decode-optional-string (raw)
@@ -1484,9 +1475,7 @@
           :schema $ quote $ Fn (-> Unit) (:features :io :state)
         'on-exit! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn on-exit! ()
-            .foldl @*tasks &unit $ fn (acc task)
-              fn-type $ Fn Unit FfiTask $ -> Unit
-              .cancel! task
+            .foldl @*tasks &unit $ fn (acc task) (.cancel! task)
             reset! *tasks $ []
             persist-db!
             quit! 0
