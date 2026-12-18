@@ -288,21 +288,21 @@
               space-x 8
               span $ {} (:inner-text |Reset) (:class-name css-click)
                 :on-click $ fn (_event d!)
-                  hint-fn $ Fn respo.schema/RespoEvent
+                  fn-type $ Fn respo.schema/RespoEvent
                     Fn schema/ClientOp $ -> Unit
                     -> Unit
                   d! $ app.schema/Op :reel/reset
               space-x 8
               span $ {} (:inner-text |Merge) (:class-name css-click)
                 :on-click $ fn (_event d!)
-                  hint-fn $ Fn respo.schema/RespoEvent
+                  fn-type $ Fn respo.schema/RespoEvent
                     Fn schema/ClientOp $ -> Unit
                     -> Unit
                   d! $ app.schema/Op :reel/merge
               space-x 8
               span $ {} (:inner-text |Persist) (:class-name css-click)
                 :on-click $ fn (_event d!)
-                  hint-fn $ Fn respo.schema/RespoEvent
+                  fn-type $ Fn respo.schema/RespoEvent
                     Fn schema/ClientOp $ -> Unit
                     -> Unit
                   d! $ app.schema/Op :effect/persist
@@ -325,7 +325,7 @@
                 {}
                   :style $ {} (:cursor :pointer) (:line-height |32px)
                   :on-click $ fn (e d!)
-                    hint-fn $ Fn respo.schema/RespoEvent
+                    fn-type $ Fn respo.schema/RespoEvent
                       Fn schema/ClientOp $ -> Unit
                       -> Unit
                     d! $ app.schema/Op :effect/connect
@@ -371,7 +371,7 @@
               div ({})
                 button $ {} (:style ui/button) (:inner-text |Drop)
                   :on-click $ fn (e d!)
-                    hint-fn $ Fn respo.schema/RespoEvent
+                    fn-type $ Fn respo.schema/RespoEvent
                       Fn schema/ClientOp $ -> Unit
                       -> Unit
                     d! $ app.schema/LocalOp :dashboard $ schema/DashboardState :pop? true :draft | :time (host/now-ms)
@@ -395,7 +395,7 @@
                   :style $ {} $ :width 400
                   :container-style $ {}
                   :render $ fn (on-close)
-                    hint-fn $ Fn
+                    fn-type $ Fn
                       Fn
                         Fn schema/ClientOp $ -> Unit
                         -> Unit
@@ -411,7 +411,7 @@
                           :value $ :draft state
                           :placeholder "|Some notes"
                           :on-input $ fn (e d!)
-                            hint-fn $ Fn respo.schema/RespoEvent
+                            fn-type $ Fn respo.schema/RespoEvent
                               Fn schema/ClientOp $ -> Unit
                               -> Unit
                             d! $ app.schema/LocalOp :dashboard $ assoc state :draft (adapter/event-value e)
@@ -421,7 +421,7 @@
                         span $ {}
                         button $ {} (:style ui/button) (:inner-text |Submit)
                           :on-click $ fn (e d!)
-                            hint-fn $ Fn respo.schema/RespoEvent
+                            fn-type $ Fn respo.schema/RespoEvent
                               Fn schema/ClientOp $ -> Unit
                               -> Unit
                             on-close d!
@@ -476,7 +476,7 @@
                       :value $ :username state
                       :style ui/input
                       :on-input $ fn (e d!)
-                        hint-fn $ Fn respo.schema/RespoEvent
+                        fn-type $ Fn respo.schema/RespoEvent
                           Fn app.schema/ClientOp $ -> Unit
                           -> Unit
                         d! $ app.schema/LocalOp :login $ assoc state :username (adapter/event-value e)
@@ -486,7 +486,7 @@
                       :value $ :password state
                       :style ui/input
                       :on-input $ fn (e d!)
-                        hint-fn $ Fn respo.schema/RespoEvent
+                        fn-type $ Fn respo.schema/RespoEvent
                           Fn app.schema/ClientOp $ -> Unit
                           -> Unit
                         d! $ app.schema/LocalOp :login $ assoc state :password (adapter/event-value e)
@@ -505,7 +505,7 @@
         'on-submit $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn on-submit (username password signup?)
             fn (event dispatch!)
-              hint-fn $ Fn respo.schema/RespoEvent
+              fn-type $ Fn respo.schema/RespoEvent
                 Fn app.schema/ClientOp $ -> Unit
                 -> Unit
               dispatch! $ let
@@ -543,7 +543,7 @@
               div
                 {}
                   :on-click $ fn (e d!)
-                    hint-fn $ Fn respo.schema/RespoEvent
+                    fn-type $ Fn respo.schema/RespoEvent
                       Fn app.schema/ClientOp $ -> Unit
                       -> Unit
                     d! $ app.schema/Op :router/change $ assoc app.schema/router :name :home
@@ -553,7 +553,7 @@
                 {}
                   :style $ {} $ :cursor |pointer
                   :on-click $ fn (e d!)
-                    hint-fn $ Fn respo.schema/RespoEvent
+                    fn-type $ Fn respo.schema/RespoEvent
                       Fn app.schema/ClientOp $ -> Unit
                       -> Unit
                     d! $ app.schema/Op :router/change $ assoc app.schema/router :name :profile
@@ -600,7 +600,7 @@
                   {}
                     :style $ merge ui/button
                     :on-click $ fn (e d!)
-                      hint-fn $ Fn respo.schema/RespoEvent
+                      fn-type $ Fn respo.schema/RespoEvent
                         Fn schema/ClientOp $ -> Unit
                         -> Unit
                       adapter/refresh!
@@ -610,7 +610,7 @@
                   {}
                     :style $ merge ui/button $ {} (:color :red) (:border-color :red)
                     :on-click $ fn (e dispatch!)
-                      hint-fn $ Fn respo.schema/RespoEvent
+                      fn-type $ Fn respo.schema/RespoEvent
                         Fn schema/ClientOp $ -> Unit
                         -> Unit
                       dispatch! $ app.schema/Op :user/log-out
@@ -655,7 +655,7 @@
                     :color $ hsl 0 0 80
                     :cursor :pointer
                   :on-click $ fn (_event d!)
-                    hint-fn $ Fn respo.schema/RespoEvent
+                    fn-type $ Fn respo.schema/RespoEvent
                       Fn app.schema/ClientOp $ -> Unit
                       -> Unit
                     d! $ app.schema/LocalOp :confirm-remove (:id timedrop) true
@@ -666,7 +666,7 @@
                   fn (_info d!)
                     d! $ app.schema/Op :timedrop/remove-one $ :id timedrop
                   fn (d!)
-                    hint-fn $ Fn
+                    fn-type $ Fn
                       Fn app.schema/ClientOp $ -> Unit
                       -> Unit
                     d! $ app.schema/LocalOp :confirm-remove (:id timedrop) false
@@ -1485,7 +1485,7 @@
         'on-exit! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn on-exit! ()
             .foldl @*tasks &unit $ fn (acc task)
-              hint-fn $ Fn Unit FfiTask $ -> Unit
+              fn-type $ Fn Unit FfiTask $ -> Unit
               .cancel! task
             reset! *tasks $ []
             persist-db!
