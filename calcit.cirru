@@ -505,9 +505,6 @@
         'on-submit $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn on-submit (username password signup?)
             fn (event dispatch!)
-              fn-type $ Fn respo.schema/RespoEvent
-                Fn app.schema/ClientOp $ -> Unit
-                -> Unit
               dispatch! $ let
                   credentials $ assert-type ([] username password) (Tuple String String)
                 if signup? (app.schema/Op :user/sign-up credentials) (app.schema/Op :user/log-in credentials)
@@ -850,33 +847,9 @@
             -> $ Tuple String String
         'decode-database $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn decode-database (raw)
-            let
-                m $ edn-map raw
-                init-sessions $ assert-type ({}) (Map Number Session)
-                sessions $ match (edn-get m |sessions)
-                  (:none) init-sessions
-                  (:some s-edn)
-                    foldl
-                      map-entries $ edn-map s-edn
-                      , init-sessions $ fn (acc entry)
-                        assoc acc
-                          edn->number $ :key entry
-                          normalize-session $ :value entry
-                init-users $ assert-type ({}) (Map String User)
-                users $ match (edn-get m |users)
-                  (:none) init-users
-                  (:some u-edn)
-                    foldl
-                      map-entries $ edn-map u-edn
-                      , init-users $ fn (acc entry)
-                        assoc acc
-                          edn->string $ :key entry
-                          decode-user $ :value entry
-                init-timedrops $ assert-type ({}) (Map String Timedrop)
-                timedrops $ match (edn-get m |timedrops)
-                  (:none) init-timedrops
-                  (:some t-edn) (decode-timedrop-map t-edn)
-              Db :sessions sessions :users users :timedrops timedrops
+            match (try-decode-database raw)
+              (:ok v) v
+              (:err msg) (raise msg)
           :examples $ []
           :schema $ quote $ Fn EdnValue (-> Db)
           :tests $ []
@@ -896,19 +869,14 @@
                 assert= |first $ :text timedrop-value
               :tags $ #{} :migration :unit
             %{} 'TestEntry (:name |reject-malformed-domain-data)
-              :code $ quote $ assert= true
-                try
-                  do
-                    let
-                        text $ format-cirru-edn $ {}
-                          :timedrops $ {} $ |t
-                            {} (:id |t) (:time |bad) (:text |first)
-                        raw $ match (edn:parse text)
-                          (:ok v) v
-                          (:err msg) (raise msg)
-                      decode-database raw
-                    , false
-                  fn (error) true
+              :code $ quote $ let
+                  text $ format-cirru-edn $ {}
+                    :timedrops $ {} $ |t
+                      {} (:id |t) (:time |bad) (:text |first)
+                  raw $ match (edn:parse text)
+                    (:ok v) v
+                    (:err msg) (raise msg)
+                assert= true $ .err? $ try-decode-database raw
               :tags $ #{} :migration :unit
         'decode-message $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn decode-message (raw)
@@ -921,70 +889,9 @@
           :schema $ quote $ Fn EdnValue (-> Message)
         'decode-op $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn decode-op (raw)
-            match raw
-              (:list items)
-                if (empty? items) (raise "|Expected non-empty operation")
-                  let
-                      head $ .unwrap $ .get items 0
-                      len $ .len items
-                      op-name $ match head
-                        (:tag s) s
-                        (:symbol s) s
-                        _ $ raise "|Expected operation tag"
-                    match op-name
-                      |session/connect $ Op :session/connect
-                      |session/disconnect $ Op :session/disconnect
-                      |session/remove-message $ if (= 2 len)
-                        let
-                            payload $ .unwrap $ .get items 1
-                          Op :session/remove-message $ match payload
-                            (:string id) id
-                            (:map m)
-                              if
-                                every? (keys m)
-                                  fn (k)
-                                    match k
-                                      (:tag _) true
-                                      _ false
-                                edn->string $ edn-req m |id
-                                raise |Invalid-message-removal-payload
-                            _ $ raise |Invalid-message-removal-payload
-                        raise |Invalid-message-removal-payload
-                      |user/log-in $ if (= 2 len)
-                        Op :user/log-in $ decode-credentials $ .unwrap (.get items 1)
-                        raise "|Expected credentials payload"
-                      |user/sign-up $ if (= 2 len)
-                        Op :user/sign-up $ decode-credentials $ .unwrap (.get items 1)
-                        raise "|Expected credentials payload"
-                      |user/log-out $ Op :user/log-out
-                      |router/change $ if (= 2 len)
-                        Op :router/change $ decode-router $ .unwrap (.get items 1)
-                        raise "|Expected router payload"
-                      |timedrop/create-one $ if (= 2 len)
-                        let
-                            m $ edn-map $ .unwrap (.get items 1)
-                          Op :timedrop/create-one $ TimedropInput :time
-                            edn->number $ edn-req m |time
-                            , :text $ edn->string (edn-req m |text)
-                        raise "|Expected timedrop payload"
-                      |timedrop/remove-one $ if (= 2 len)
-                        Op :timedrop/remove-one $ edn->string $ .unwrap (.get items 1)
-                        raise "|Expected timedrop id"
-                      |states $ if (= 3 len)
-                        let
-                            cursor $ match
-                              .unwrap $ .get items 1
-                              (:list xs) xs
-                              _ $ raise "|Expected cursor list"
-                            state $ .unwrap $ .get items 2
-                          Op :states cursor state
-                        raise "|Expected states payload"
-                      |effect/connect $ Op :effect/connect
-                      |reel/reset $ Op :reel/reset
-                      |reel/merge $ Op :reel/merge
-                      |effect/persist $ Op :effect/persist
-                      _ $ raise "|Unsupported operation"
-              _ $ raise "|Expected operation enum"
+            match (try-decode-op raw)
+              (:ok v) v
+              (:err msg) (raise msg)
           :examples $ []
           :schema $ quote $ Fn EdnValue (-> Op)
           :tests $ []
@@ -996,9 +903,7 @@
                 assert=
                   Op :user/log-in $ assert-type ([] |Ada |secret) (Tuple String String)
                   parse-op-text "|:: :user/log-in $ [] |Ada |secret"
-                assert= true $ try
-                  do (parse-op-text "|:: :user/log-in $ [] |Ada") false
-                  fn (error) true
+                assert= true $ .err? $ try-parse-op-text "|:: :user/log-in $ [] |Ada"
                 assert= (WireOp :reel/reset)
                   encode-op $ parse-op-text "|:: :reel/reset"
                 assert= (WireOp :reel/merge)
@@ -1015,14 +920,8 @@
                 assert=
                   WireOp :session/remove-message $ {} $ :id |msg
                   encode-op operation
-                assert= true $ try
-                  do (parse-op-text "|:: :session/remove-message $ {} (:id 2)") false
-                  fn (_error) true
-                assert= true $ try
-                  do
-                    parse-op-text "|:: :session/remove-message $ {} (:id |msg) (|extension 2)"
-                    , false
-                  fn (_error) true
+                assert= true $ .err? $ try-parse-op-text "|:: :session/remove-message $ {} (:id 2)"
+                assert= true $ .err? $ try-parse-op-text "|:: :session/remove-message $ {} (:id |msg) (|extension 2)"
               :tags $ #{} :migration :unit
         'decode-optional-string $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn decode-optional-string (raw)
@@ -1283,16 +1182,9 @@
           :schema $ quote $ Fn EdnValue (-> Session)
         'parse-op-text $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn parse-op-text (raw)
-            let
-                trimmed $ trim raw
-                normalized $ cond
-                    starts-with? trimmed "|:: "
-                    str "|[] " $ .slice trimmed 3
-                  (starts-with? trimmed "|[] ") trimmed
-                  true $ raise "|Expected operation enum"
-              match (edn:parse normalized)
-                (:ok value) (decode-op value)
-                (:err msg) (raise msg)
+            match (try-parse-op-text raw)
+              (:ok v) v
+              (:err msg) (raise msg)
           :examples $ []
           :schema $ quote $ Fn String (-> Op)
         'router $ %{} 'CodeEntry (:doc |)
@@ -1385,6 +1277,334 @@
               edn-diff/twig-entry-tag |text $ edn-diff/TwigVal :string $ :text td
           :examples $ []
           :schema $ quote $ Fn Timedrop (-> edn-diff/TwigVal)
+        'try-decode-credentials $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn try-decode-credentials (raw)
+            match raw
+              (:list items)
+                if
+                  = 2 $ .len items
+                  let?
+                      u $ try-edn->string $ .unwrap (.get items 0)
+                      p $ try-edn->string $ .unwrap (.get items 1)
+                    Result :ok $ assert-type ([] u p) (Tuple String String)
+                  Result :err "|Expected 2-element credentials list"
+              _ $ Result :err "|Expected credentials list"
+          :examples $ []
+          :schema $ quote $ Fn EdnValue
+            -> $ Result (Tuple String String) String
+        'try-decode-database $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn try-decode-database (raw)
+            let?
+                m $ try-edn-map raw
+                sessions $ match (edn-get m |sessions)
+                  (:none)
+                    Result :ok $ assert-type ({}) (Map Number Session)
+                  (:some s-edn)
+                    let
+                        init-sessions $ assert-type
+                          Result :ok $ assert-type ({}) (Map Number Session)
+                          Result (Map Number Session) String
+                      let?
+                          s-m $ try-edn-map s-edn
+                        foldl (map-entries s-m) init-sessions $ fn (acc entry)
+                          let?
+                              m-acc acc
+                              k $ try-edn->number $ :key entry
+                              v $ try-normalize-session $ :value entry
+                            Result :ok $ assoc m-acc k v
+                users $ match (edn-get m |users)
+                  (:none)
+                    Result :ok $ assert-type ({}) (Map String User)
+                  (:some u-edn)
+                    let
+                        init-users $ assert-type
+                          Result :ok $ assert-type ({}) (Map String User)
+                          Result (Map String User) String
+                      let?
+                          u-m $ try-edn-map u-edn
+                        foldl (map-entries u-m) init-users $ fn (acc entry)
+                          let?
+                              m-acc acc
+                              k $ try-edn->string $ :key entry
+                              v $ try-decode-user $ :value entry
+                            Result :ok $ assoc m-acc k v
+                timedrops $ match (edn-get m |timedrops)
+                  (:none)
+                    Result :ok $ assert-type ({}) (Map String Timedrop)
+                  (:some t-edn) (try-decode-timedrop-map t-edn)
+              Result :ok $ Db :sessions sessions :users users :timedrops timedrops
+          :examples $ []
+          :schema $ quote $ Fn EdnValue
+            -> $ Result Db String
+        'try-decode-message $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn try-decode-message (raw)
+            let?
+                m $ try-edn-map raw
+                id-v $ try-edn-req m |id
+                id $ try-edn->string id-v
+                text-v $ try-edn-req m |text
+                text $ try-edn->string text-v
+              Result :ok $ Message :id id :text text
+          :examples $ []
+          :schema $ quote $ Fn EdnValue
+            -> $ Result Message String
+        'try-decode-op $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn try-decode-op (raw)
+            match raw
+              (:list items)
+                if (empty? items) (Result :err "|Expected non-empty operation")
+                  let
+                      head $ .unwrap $ .get items 0
+                      len $ .len items
+                      op-name-res $ match head
+                        (:tag s) (Result :ok s)
+                        (:symbol s) (Result :ok s)
+                        _ $ Result :err "|Expected operation tag"
+                    let?
+                        op-name op-name-res
+                      match op-name
+                        |session/connect $ Result :ok $ Op :session/connect
+                        |session/disconnect $ Result :ok $ Op :session/disconnect
+                        |session/remove-message $ if (= 2 len)
+                          let
+                              payload $ .unwrap $ .get items 1
+                            match payload
+                              (:string id)
+                                Result :ok $ Op :session/remove-message id
+                              (:map m)
+                                if
+                                  every? (keys m)
+                                    fn (k)
+                                      match k
+                                        (:tag _) true
+                                        _ false
+                                  let?
+                                      id-v $ try-edn-req m |id
+                                      id $ try-edn->string id-v
+                                    Result :ok $ Op :session/remove-message id
+                                  Result :err |Invalid-message-removal-payload
+                              _ $ Result :err |Invalid-message-removal-payload
+                          Result :err |Invalid-message-removal-payload
+                        |user/log-in $ if (= 2 len)
+                          let?
+                              creds $ try-decode-credentials $ .unwrap (.get items 1)
+                            Result :ok $ Op :user/log-in creds
+                          Result :err "|Expected credentials payload"
+                        |user/sign-up $ if (= 2 len)
+                          let?
+                              creds $ try-decode-credentials $ .unwrap (.get items 1)
+                            Result :ok $ Op :user/sign-up creds
+                          Result :err "|Expected credentials payload"
+                        |user/log-out $ Result :ok $ Op :user/log-out
+                        |router/change $ if (= 2 len)
+                          let?
+                              r $ try-decode-router $ .unwrap (.get items 1)
+                            Result :ok $ Op :router/change r
+                          Result :err "|Expected router payload"
+                        |timedrop/create-one $ if (= 2 len)
+                          let?
+                              m $ try-edn-map $ .unwrap (.get items 1)
+                              time-v $ try-edn-req m |time
+                              time $ try-edn->number time-v
+                              text-v $ try-edn-req m |text
+                              text $ try-edn->string text-v
+                            Result :ok $ Op :timedrop/create-one $ TimedropInput :time time :text text
+                          Result :err "|Expected timedrop payload"
+                        |timedrop/remove-one $ if (= 2 len)
+                          let?
+                              id $ try-edn->string $ .unwrap (.get items 1)
+                            Result :ok $ Op :timedrop/remove-one id
+                          Result :err "|Expected timedrop id"
+                        |states $ if (= 3 len)
+                          let?
+                              cursor $ match
+                                .unwrap $ .get items 1
+                                (:list xs) (Result :ok xs)
+                                _ $ Result :err "|Expected cursor list"
+                            Result :ok $ Op :states cursor $ .unwrap (.get items 2)
+                          Result :err "|Expected states payload"
+                        |effect/connect $ Result :ok $ Op :effect/connect
+                        |reel/reset $ Result :ok $ Op :reel/reset
+                        |reel/merge $ Result :ok $ Op :reel/merge
+                        |effect/persist $ Result :ok $ Op :effect/persist
+                        _ $ Result :err "|Unsupported operation"
+              _ $ Result :err "|Expected operation enum"
+          :examples $ []
+          :schema $ quote $ Fn EdnValue
+            -> $ Result Op String
+        'try-decode-optional-string $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn try-decode-optional-string (raw)
+            match raw
+              (:nil) (Result :ok None)
+              (:string s)
+                Result :ok $ Some s
+              _ $ Result :err |Invalid-optional-string
+          :examples $ []
+          :schema $ quote $ Fn EdnValue
+            -> $ Result (Option String) String
+        'try-decode-router $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn try-decode-router (raw)
+            let?
+                m $ try-edn-map raw
+                name $ match (edn-get m |name)
+                  (:some v) (try-edn->tag v)
+                  (:none) (Result :ok :home)
+                title $ match (edn-get m |title)
+                  (:some v) (try-decode-optional-string v)
+                  (:none) (Result :ok None)
+              let
+                  data $ .unwrap-or (edn-get m |data) (EdnValue :nil)
+                  sub-router $ .unwrap-or (edn-get m |router) (EdnValue :nil)
+                Result :ok $ Router :name name :title title :data data :router sub-router
+          :examples $ []
+          :schema $ quote $ Fn EdnValue
+            -> $ Result Router String
+        'try-decode-timedrop $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn try-decode-timedrop (raw)
+            let?
+                m $ try-edn-map raw
+                id-v $ try-edn-req m |id
+                id $ try-edn->string id-v
+                time-v $ try-edn-req m |time
+                time $ try-edn->number time-v
+                text-v $ try-edn-req m |text
+                text $ try-edn->string text-v
+              Result :ok $ Timedrop :id id :time time :text text
+          :examples $ []
+          :schema $ quote $ Fn EdnValue
+            -> $ Result Timedrop String
+        'try-decode-timedrop-map $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn try-decode-timedrop-map (raw)
+            let
+                init $ assert-type
+                  Result :ok $ assert-type ({}) (Map String Timedrop)
+                  Result (Map String Timedrop) String
+              let?
+                  m $ try-edn-map raw
+                foldl (map-entries m) init $ fn (acc entry)
+                  let?
+                      m-acc acc
+                      k $ try-edn->string $ :key entry
+                      v $ try-decode-timedrop $ :value entry
+                    Result :ok $ assoc m-acc k v
+          :examples $ []
+          :schema $ quote $ Fn EdnValue
+            -> $ Result (Map String Timedrop) String
+        'try-decode-user $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn try-decode-user (raw)
+            let?
+                m $ try-edn-map raw
+                id-v $ try-edn-req m |id
+                id $ try-edn->string id-v
+                name-v $ try-edn-req m |name
+                name $ try-edn->string name-v
+                password-v $ try-edn-req m |password
+                password $ try-edn->string password-v
+                nickname $ match (edn-get m |nickname)
+                  (:some v) (try-decode-optional-string v)
+                  (:none) (Result :ok None)
+                avatar $ match (edn-get m |avatar)
+                  (:some v) (try-decode-optional-string v)
+                  (:none) (Result :ok None)
+              Result :ok $ User :id id :name name :password password :nickname nickname :avatar avatar
+          :examples $ []
+          :schema $ quote $ Fn EdnValue
+            -> $ Result User String
+        'try-edn->number $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn try-edn->number (v)
+            match v
+              (:number n) (Result :ok n)
+              _ $ Result :err "|Expected number"
+          :examples $ []
+          :schema $ quote $ Fn EdnValue
+            -> $ Result Number String
+        'try-edn->string $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn try-edn->string (v)
+            match v
+              (:string s) (Result :ok s)
+              _ $ Result :err "|Expected string"
+          :examples $ []
+          :schema $ quote $ Fn EdnValue
+            -> $ Result String String
+        'try-edn->tag $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn try-edn->tag (v)
+            match v
+              (:tag s)
+                Result :ok $ to-tag s
+              _ $ Result :err "|Expected tag"
+          :examples $ []
+          :schema $ quote $ Fn EdnValue
+            -> $ Result Tag String
+        'try-edn-map $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn try-edn-map (raw)
+            match raw
+              (:map m) (Result :ok m)
+              _ $ Result :err "|Expected EdnValue map"
+          :examples $ []
+          :schema $ quote $ Fn EdnValue
+            -> $ Result (Map EdnValue EdnValue) String
+        'try-edn-req $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn try-edn-req (m key)
+            match
+              get m $ EdnValue :tag key
+              (:some v) (Result :ok v)
+              (:none)
+                Result :err $ str "|Missing field: :" key
+          :examples $ []
+          :schema $ quote $ Fn (Map EdnValue EdnValue) String
+            -> $ Result EdnValue String
+        'try-normalize-session $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn try-normalize-session (raw)
+            let?
+                m $ try-edn-map raw
+                id-v $ try-edn-req m |id
+                id $ try-edn->number id-v
+                user-id $ match (edn-get m |user-id)
+                  (:some v) (try-decode-optional-string v)
+                  (:none) (Result :ok None)
+                nickname $ match (edn-get m |nickname)
+                  (:some v) (try-decode-optional-string v)
+                  (:none) (Result :ok None)
+                route $ match (edn-get m |router)
+                  (:some r) (try-decode-router r)
+                  (:none) (Result :ok router)
+                messages $ match (edn-get m |messages)
+                  (:none)
+                    Result :ok $ assert-type ({}) (Map String Message)
+                  (:some msgs-edn)
+                    let
+                        init-msgs $ assert-type
+                          Result :ok $ assert-type ({}) (Map String Message)
+                          Result (Map String Message) String
+                      let?
+                          msgs-m $ try-edn-map msgs-edn
+                        foldl (map-entries msgs-m) init-msgs $ fn (acc entry)
+                          let?
+                              m-acc acc
+                              k $ try-edn->string $ :key entry
+                              v $ try-decode-message $ :value entry
+                            Result :ok $ assoc m-acc k v
+              Result :ok $ Session :id id :user-id user-id :nickname nickname :router route :messages messages
+          :examples $ []
+          :schema $ quote $ Fn EdnValue
+            -> $ Result Session String
+        'try-parse-op-text $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn try-parse-op-text (raw)
+            let
+                trimmed $ trim raw
+                normalized-res $ cond
+                    starts-with? trimmed "|:: "
+                    Result :ok $ str "|[] " $ .slice trimmed 3
+                  (starts-with? trimmed "|[] ") (Result :ok trimmed)
+                  true $ Result :err "|Expected operation enum"
+              let?
+                  normalized normalized-res
+                match (edn:parse normalized)
+                  (:ok value) (try-decode-op value)
+                  (:err msg) (Result :err msg)
+          :examples $ []
+          :schema $ quote $ Fn String
+            -> $ Result Op String
         'user-view->twig-val $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn user-view->twig-val (u)
             edn-diff/TwigVal :map $ []
@@ -1484,9 +1704,7 @@
           :schema $ quote $ Fn (-> Unit) (:features :io :state)
         'on-exit! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn on-exit! ()
-            .foldl @*tasks &unit $ fn (acc task)
-              fn-type $ Fn Unit FfiTask $ -> Unit
-              .cancel! task
+            .foldl @*tasks &unit $ fn (acc task) (.cancel! task)
             reset! *tasks $ []
             persist-db!
             quit! 0
