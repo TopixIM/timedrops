@@ -1877,7 +1877,7 @@
                 .len $ :sessions db
                 , :color $ rand-hex-color!
           :examples $ []
-          :schema $ quote $ Fn schema/Db schema/Session (List HistoryEntry) (-> schema/Store) (:generics HistoryEntry)
+          :schema $ quote $ Fn schema/Db schema/Session (List HistoryEntry) (-> schema/Store) (:generics HistoryEntry) (:features :io)
           :tests $ [] $ %{} 'TestEntry
             :name |projection-keeps-domain-model-and-hides-password
             :code $ quote $ let
@@ -2919,18 +2919,12 @@
                 _0 $ .unwrap $ init-state |
                 r0 $ .unwrap $ on-connect (rt/to-u32 1) (rt/to-u64 100)
                 _1 $ assert= 1 $ &list:count (:frames r0)
-                r1 $ .unwrap $ on-message (rt/to-u32 1)
-                  format-cirru-edn $ :: :user/sign-up $ [] |alice |123456
-                  , |u1 (rt/to-u64 101)
+                r1 $ .unwrap $ on-message (rt/to-u32 1) "|:: :user/sign-up $ [] |alice |123456" |u1 (rt/to-u64 101)
                 _2 $ assert= true $ :dirty r1
                 _3 $ assert= 1 $ &+ (:reel-length r1) 0
                 r2 $ .unwrap $ on-connect (rt/to-u32 2) (rt/to-u64 102)
-                r3 $ .unwrap $ on-message (rt/to-u32 2)
-                  format-cirru-edn $ :: :user/log-in $ [] |alice |123456
-                  , |op2 (rt/to-u64 103)
-                r4 $ .unwrap $ on-message (rt/to-u32 1)
-                  format-cirru-edn $ :: :timedrop/create-one $ {} (:time 1700000000000) (:text "|First drop")
-                  , |td1 (rt/to-u64 104)
+                r3 $ .unwrap $ on-message (rt/to-u32 2) "|:: :user/log-in $ [] |alice |123456" |op2 (rt/to-u64 103)
+                r4 $ .unwrap $ on-message (rt/to-u32 1) "|:: :timedrop/create-one $ {} (:time 1700000000000) (:text \"|First drop\")" |td1 (rt/to-u64 104)
                 _4 $ assert= true $ :dirty r4
                 snap $ export-snapshot
                 _5 $ assert= true $ .err? (init-state "|:: :bad (")
@@ -2938,9 +2932,7 @@
                   on-message (rt/to-u32 1) "|:: :bogus/op nil" |bad $ rt/to-u64 106
                 _7 $ .unwrap $ init-state snap
                 r5 $ .unwrap $ on-connect (rt/to-u32 3) (rt/to-u64 200)
-                r6 $ .unwrap $ on-message (rt/to-u32 3)
-                  format-cirru-edn $ :: :user/log-in $ [] |alice |123456
-                  , |op3 (rt/to-u64 201)
+                r6 $ .unwrap $ on-message (rt/to-u32 3) "|:: :user/log-in $ [] |alice |123456" |op3 (rt/to-u64 201)
                 p6 $ :payload $ &list:nth (:frames r6) 0
                 changes6 $ .unwrap $ edn-diff/parse-patch-frame p6
                 _8 $ assert= true $ &>= (&list:count changes6) 1
