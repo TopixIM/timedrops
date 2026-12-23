@@ -158,7 +158,11 @@
               if
                 or (js-present? client-errors) (js-present? server-errors)
                 show-hud! |error $ str client-errors &newline server-errors
-                do (show-hud! |inactive nil) (clear-cache!) (render-app!) (println |Code-updated)
+                do
+                  show-hud! |inactive $ assert-type nil $ JsNullish String
+                  clear-cache!
+                  render-app!
+                  println |Code-updated
             , &unit
           :schema $ quote $ Fn (-> Unit) (:features :io :js-ffi :state)
         'render-app! $ %{} 'CodeEntry
