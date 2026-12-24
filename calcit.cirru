@@ -94,7 +94,7 @@
               (app.schema/Op op)
                 match op
                   (:effect/connect) (connect!)
-                  _ $ ws-send! $ schema/encode-op op
+                  _ $ ws-send! $ schema/encode-op-frame op
             , &unit
           :schema $ quote $ Fn schema/ClientOp (-> Unit) (:features :io :js-ffi :state)
         'main! $ %{} 'CodeEntry
@@ -180,7 +180,7 @@
                 match
                   try-js $ match (edn:parse content)
                     (:ok parsed)
-                      ws-send! $ schema/encode-op $ schema/Op :user/log-in (schema/decode-credentials parsed)
+                      ws-send! $ schema/encode-op-frame $ schema/Op :user/log-in (schema/decode-credentials parsed)
                     (:err msg) (raise msg)
                   (:ok _) &unit
                   (:err error)
@@ -755,6 +755,15 @@
             :nickname $ Option String
             :avatar $ Option String
           :schema $ quote StructDef
+        'WireFrameItem $ %{} 'CodeEntry
+          :code $ quote $ defunion WireFrameItem Tag String (List app.schema/WireListElem) (Map Tag app.schema/WireMapField) EdnValue
+          :schema $ quote UnionDef
+        'WireListElem $ %{} 'CodeEntry
+          :code $ quote $ defunion WireListElem String EdnValue
+          :schema $ quote UnionDef
+        'WireMapField $ %{} 'CodeEntry
+          :code $ quote $ defunion WireMapField Number Tag String
+          :schema $ quote UnionDef
         'WireOp $ %{} 'CodeEntry
           :code $ quote $ defenum WireOp (:session/connect) (:session/disconnect)
             :session/remove-message $ Map Tag String
@@ -1047,6 +1056,54 @@
               (:reel/merge) (WireOp :reel/merge)
               (:effect/persist) (WireOp :effect/persist)
           :schema $ quote $ Fn Op (-> WireOp)
+        'encode-op-frame $ %{} 'CodeEntry
+          :code $ quote $ defn encode-op-frame (op)
+            let
+                empty-wire $ assert-type ([]) (List WireFrameItem)
+              match op
+                (:session/connect) (conj empty-wire :session/connect)
+                (:session/disconnect) (conj empty-wire :session/disconnect)
+                (:session/remove-message id)
+                  let
+                      empty-map $ assert-type ({}) (Map Tag WireMapField)
+                    -> empty-wire (conj :session/remove-message)
+                      conj $ assoc empty-map :id id
+                (:user/log-in credentials)
+                  let[] (username password) credentials $ let
+                      pair $ assert-type ([] username password) (List WireListElem)
+                    -> empty-wire (conj :user/log-in) (conj pair)
+                (:user/sign-up credentials)
+                  let[] (username password) credentials $ let
+                      pair $ assert-type ([] username password) (List WireListElem)
+                    -> empty-wire (conj :user/sign-up) (conj pair)
+                (:user/log-out) (conj empty-wire :user/log-out)
+                (:router/change route)
+                  let
+                      empty-route $ assert-type ({}) (Map Tag WireMapField)
+                      base $ assoc empty-route :name $ :name route
+                      payload $ .fold (:title route)
+                        fn () base
+                        fn (title) (assoc base :title title)
+                    -> empty-wire (conj :router/change) (conj payload)
+                (:timedrop/create-one input)
+                  let
+                      empty-td $ assert-type ({}) (Map Tag WireMapField)
+                      payload $ -> empty-td
+                        assoc :time $ :time input
+                        assoc :text $ :text input
+                    -> empty-wire (conj :timedrop/create-one) (conj payload)
+                (:timedrop/remove-one id)
+                  -> empty-wire (conj :timedrop/remove-one) (conj id)
+                (:states cursor state)
+                  let
+                      cursor-items $ map cursor $ fn (item) (assert-type item WireListElem)
+                    -> empty-wire (conj :states) (conj cursor-items) (conj state)
+                (:effect/connect) (conj empty-wire :effect/connect)
+                (:reel/reset) (conj empty-wire :reel/reset)
+                (:reel/merge) (conj empty-wire :reel/merge)
+                (:effect/persist) (conj empty-wire :effect/persist)
+          :schema $ quote $ Fn Op
+            -> $ List WireFrameItem
         'normalize-optional-router-view $ %{} 'CodeEntry
           :code $ quote $ defn normalize-optional-router-view (raw)
             match raw
@@ -1100,6 +1157,32 @@
                           decode-message $ :value entry
               Session :id id :user-id user-id :nickname nickname :router route :messages messages
           :schema $ quote $ Fn EdnValue (-> Session)
+        'normalize-wire-op-text $ %{} 'CodeEntry
+          :code $ quote $ defn normalize-wire-op-text (raw)
+            let
+                trimmed $ trim raw
+              cond
+                  starts-with? trimmed "|%:: "
+                  let
+                      after $ trim $ .slice trimmed 4
+                      space-idx $ .unwrap-or (.find-index after "| ") -1
+                      newline-idx $ .unwrap-or (.find-index after &newline) -1
+                      split-idx $ cond
+                          and (> space-idx 0) (> newline-idx 0)
+                          if (< space-idx newline-idx) space-idx newline-idx
+                        (> space-idx 0) space-idx
+                        (> newline-idx 0) newline-idx
+                        true -1
+                    if (> split-idx 0)
+                      Result :ok $ str "|[] " $ trim
+                        .slice after $ &+ split-idx 1
+                      Result :err "|Expected operation enum"
+                (starts-with? trimmed "|:: ")
+                  Result :ok $ str "|[] " $ .slice trimmed 3
+                (starts-with? trimmed "|[] ") (Result :ok trimmed)
+                true $ Result :err "|Expected operation enum"
+          :schema $ quote $ Fn String
+            -> $ Result String String
         'parse-op-text $ %{} 'CodeEntry
           :code $ quote $ defn parse-op-text (raw)
             match (try-parse-op-text raw)
@@ -1488,12 +1571,7 @@
         'try-parse-op-text $ %{} 'CodeEntry
           :code $ quote $ defn try-parse-op-text (raw)
             let
-                trimmed $ trim raw
-                normalized-res $ cond
-                    starts-with? trimmed "|:: "
-                    Result :ok $ str "|[] " $ .slice trimmed 3
-                  (starts-with? trimmed "|[] ") (Result :ok trimmed)
-                  true $ Result :err "|Expected operation enum"
+                normalized-res $ normalize-wire-op-text raw
               let?
                   normalized normalized-res
                 match (edn:parse normalized)
@@ -1501,6 +1579,34 @@
                   (:err msg) (Result :err msg)
           :schema $ quote $ Fn String
             -> $ Result Op String
+          :tests $ [] $ %{} 'TestEntry (:name |wire-frame-and-nominal-roundtrip)
+            :code $ quote $ let
+                creds $ assert-type ([] |alice |secret) (Tuple String String)
+                login-op $ app.schema/Op :user/log-in creds
+                signup-op $ app.schema/Op :user/sign-up creds
+                logout-op $ app.schema/Op :user/log-out
+                create-op $ app.schema/Op :timedrop/create-one $ app.schema/TimedropInput :time 1200 :text |note
+                dismiss-op $ app.schema/Op :session/remove-message |msg-1
+              assert= (Result :ok login-op)
+                app.schema/try-parse-op-text $ format-cirru-edn $ app.schema/encode-op-frame login-op
+              assert= (Result :ok login-op)
+                app.schema/try-parse-op-text $ format-cirru-edn $ app.schema/encode-op login-op
+              assert= (Result :ok signup-op)
+                app.schema/try-parse-op-text $ format-cirru-edn $ app.schema/encode-op-frame signup-op
+              assert= (Result :ok signup-op)
+                app.schema/try-parse-op-text $ format-cirru-edn $ app.schema/encode-op signup-op
+              assert= (Result :ok logout-op)
+                app.schema/try-parse-op-text $ format-cirru-edn $ app.schema/encode-op-frame logout-op
+              assert= (Result :ok logout-op)
+                app.schema/try-parse-op-text $ format-cirru-edn $ app.schema/encode-op logout-op
+              assert= (Result :ok create-op)
+                app.schema/try-parse-op-text $ format-cirru-edn $ app.schema/encode-op-frame create-op
+              assert= (Result :ok create-op)
+                app.schema/try-parse-op-text $ format-cirru-edn $ app.schema/encode-op create-op
+              assert= (Result :ok dismiss-op)
+                app.schema/try-parse-op-text $ format-cirru-edn $ app.schema/encode-op-frame dismiss-op
+              assert= (Result :ok dismiss-op)
+                app.schema/try-parse-op-text $ format-cirru-edn $ app.schema/encode-op dismiss-op
         'user-view->twig-val $ %{} 'CodeEntry
           :code $ quote $ defn user-view->twig-val (u)
             edn-diff/TwigVal :map $ []
