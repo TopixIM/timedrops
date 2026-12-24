@@ -3,7 +3,7 @@
 
 一个基于 Calcit、Respo 和 Cumulo 的时间记录工具。
 
-- 源码浏览：[Calcit Viewer](https://repo.calcit-lang.org/calcit-viewer/?repo=TopixIM/timedrops)
+- 源码浏览：<a href="https://repo.calcit-lang.org/calcit-viewer/?repo=TopixIM/timedrops" target="_blank" rel="noopener noreferrer">Calcit Viewer</a>
 
 ## 升级与数据
 
