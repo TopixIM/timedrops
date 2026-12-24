@@ -3,6 +3,8 @@
 
 一个基于 Calcit、Respo 和 Cumulo 的时间记录工具。
 
+- 源码浏览：[Calcit Viewer](https://repo.calcit-lang.org/calcit-viewer/?repo=TopixIM/timedrops)
+
 ## 升级与数据
 
 前后端请配套使用正式 Calcit 与 `@calcit/procs` **0.61.0**。服务端通过 `caps` 自动构建 `calcit.std 0.2.72` 与 `calcit-wss 0.3.0` 原生库；原部署工作流复制文件，依赖安装和进程切换由服务器运维完成。升级时同步切换前后端并刷新旧页面。
