@@ -20,7 +20,6 @@
   "author": "jiyinyiyong",
   "license": "MIT",
   "dependencies": {
-    "@calcit/procs": "0.78.0",
     "dayjs": "^1.11.10"
   },
   "devDependencies": {
