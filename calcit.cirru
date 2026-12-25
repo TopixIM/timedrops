@@ -1158,29 +1158,7 @@
               Session :id id :user-id user-id :nickname nickname :router route :messages messages
           :schema $ quote $ Fn EdnValue (-> Session)
         'normalize-wire-op-text $ %{} 'CodeEntry
-          :code $ quote $ defn normalize-wire-op-text (raw)
-            let
-                trimmed $ trim raw
-              cond
-                  starts-with? trimmed "|%:: "
-                  let
-                      after $ trim $ .slice trimmed 4
-                      space-idx $ .unwrap-or (.find-index after "| ") -1
-                      newline-idx $ .unwrap-or (.find-index after &newline) -1
-                      split-idx $ cond
-                          and (> space-idx 0) (> newline-idx 0)
-                          if (< space-idx newline-idx) space-idx newline-idx
-                        (> space-idx 0) space-idx
-                        (> newline-idx 0) newline-idx
-                        true -1
-                    if (> split-idx 0)
-                      Result :ok $ str "|[] " $ trim
-                        .slice after $ &+ split-idx 1
-                      Result :err "|Expected operation enum"
-                (starts-with? trimmed "|:: ")
-                  Result :ok $ str "|[] " $ .slice trimmed 3
-                (starts-with? trimmed "|[] ") (Result :ok trimmed)
-                true $ Result :err "|Expected operation enum"
+          :code $ quote $ defn normalize-wire-op-text (raw) (wss-wire/normalize-wire-op-text raw)
           :schema $ quote $ Fn String
             -> $ Result String String
         'parse-op-text $ %{} 'CodeEntry
@@ -1616,7 +1594,7 @@
               edn-diff/twig-entry-tag |avatar $ edn-diff/twig-opt-str $ :avatar u
           :schema $ quote $ Fn UserView (-> edn-diff/TwigVal)
       :ns $ %{} 'NsEntry $ :code
-        quote $ ns app.schema $ :require (recollect.edn-diff :as edn-diff)
+        quote $ ns app.schema $ :require (recollect.edn-diff :as edn-diff) (wss.wire :as wss-wire)
     'app.server $ %{} 'FileEntry
       :defs $ {}
         '*client-caches $ %{} 'CodeEntry
