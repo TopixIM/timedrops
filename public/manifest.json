@@ -1,0 +1,22 @@
+{
+  "name": "Timedrops",
+  "short_name": "Timedrops",
+  "display": "standalone",
+  "start_url": "/",
+  "theme_color": "#ffffff",
+  "background_color": "#f3f8fb",
+  "icons": [
+    {
+      "src": "./timedrops-icon.png",
+      "sizes": "420x420",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./timedrops-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
