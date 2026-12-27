@@ -1,0 +1,23 @@
+migration m0001_initial {
+  add struct User {
+    id: int
+    username: text
+    nickname: text
+    password_hash: text
+    created_at_ms: int
+  }
+  add struct Drop {
+    id: int
+    owner_username: text
+    text: text
+    dropped_at_ms: int
+  }
+  add table users: User {
+    key id
+  }
+  add unique index users.username
+  add table drops: Drop {
+    key id
+  }
+  add index drops.owner_username
+}

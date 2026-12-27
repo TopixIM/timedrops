@@ -1,0 +1,4 @@
+update drops
+filter id == $id && owner_username == $owner
+set text = $text
+returning

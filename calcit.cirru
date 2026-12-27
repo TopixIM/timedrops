@@ -6,12 +6,17 @@
     :default $ {} (:init-fn 'app.client/main!) (:reload-fn 'app.client/reload!) (:target :browser)
       :modules $ []
       :type-slots $ {} $ :dispatch-op 'app.schema/ClientOp
+    :http $ {} (:init-fn 'app.wasi.http/handle-request) (:mode :native) (:reload-fn 'app.wasi.http/reload!)
+      :feature-policy $ {} $ :dynamic :error
+      :modules $ []
     :server $ {} (:init-fn 'app.server/main!) (:reload-fn 'app.server/reload!) (:target :native)
       :modules $ []
     :wasi-host $ {} (:init-fn 'app.wasi-host/main!) (:reload-fn 'app.wasi-host/reload!) (:target :native)
       :modules $ []
-    :wasi-server $ {} (:init-fn 'app.wasi-server/main!) (:reload-fn 'app.wasi-server/reload!) (:target :wasm)
+    :web $ {} (:init-fn 'app.wasi.web/main!) (:mode :js) (:reload-fn 'app.wasi.web/reload!)
+      :feature-policy $ {} $ :dynamic :error
       :modules $ []
+      :type-slots $ {} $ :dispatch-op 'app.wasi.web-types/WebOp
   :files $ {}
     'app.browser $ %{} 'FileEntry
       :defs $ {}
@@ -2696,158 +2701,2029 @@
         :doc "|Closed-type WASI domain model and TwigVal projection for Timedrops"
         :code $ quote $ ns app.wasi-model
           :require (calcit.std.cirru-edn :as cirru) (calcit.std.pure :as std-pure) (cumulo-reel.realtime :as cr) (recollect.edn-diff :as edn-diff)
-    'app.wasi-server $ %{} 'FileEntry
+    'app.wasi.config $ %{} 'FileEntry
       :defs $ {}
-        '*client-caches $ %{} 'CodeEntry
-          :doc "|Per-session cached TwigVal projections for incremental diffing"
-          :code $ quote $ defref *client-caches ({})
-          :schema $ quote $ Ref (Map Number edn-diff/TwigVal)
-        '*reel $ %{} 'CodeEntry
-          :doc "|Closed typed Cumulo reel state driven by cumulo-reel.core/reel-reducer-pure"
-          :code $ quote $ defref *reel
-            assert-type
-              reel/init-typed-reel $ model/empty-db
-              reel/TypedReelState model/TimedropsDb model/WireOp Number String
-          :schema $ quote $ Ref (reel/TypedReelState model/TimedropsDb model/WireOp Number String)
-        'SyncAcc $ %{} 'CodeEntry
-          :doc "|Pure accumulator holding updated session TwigVal caches and outbound patch frames"
-          :code $ quote $ defstruct SyncAcc
-            :caches $ Map Number edn-diff/TwigVal
-            :frames $ List wss.realtime/OutboundFrame
+        'AppConfig $ %{} 'CodeEntry
+          :code $ quote $ defstruct AppConfig (:unionid-token String) (:jwt-secret Buffer) (:session-key Buffer) (:cookie-name String)
+            :invite-code $ Option String
+            :dev-mode Bool
           :schema $ quote StructDef
-        'export-snapshot $ %{} 'CodeEntry
-          :doc "|Serialize persisted database to timedrops.cirru format"
-          :code $ quote $ defwasm-export export-snapshot ()
-            model/fmt-db-snapshot $ :db @*reel
-          :schema $ quote $ Fn (-> String) (:features :state)
-        'init-state $ %{} 'CodeEntry
-          :doc "|Initialize or restore server state from timedrops.cirru Cirru EDN"
-          :code $ quote $ defwasm-export init-state (snapshot-edn)
-            match (model/parse-db-snapshot snapshot-edn)
-              (:err msg)
-                Result :err $ rt/EngineError :invalid-snapshot msg
-              (:ok db)
-                do
-                  reset! *reel $ assert-type (reel/init-typed-reel db) (reel/TypedReelState model/TimedropsDb model/WireOp Number String)
-                  reset! *client-caches $ {}
-                  Result :ok &unit
+        'build-app-config $ %{} 'CodeEntry
+          :code $ quote $ defn build-app-config (app-env unionid-tok jwt-sec session-key-raw invite-code)
+            fn-type $ Fn (Option String) (Option String) (Option String) (Option String) (Option String)
+              -> $ Result AppConfig String
+            let
+                dev? $ dev-env? app-env
+              match (resolve-secret unionid-tok dev? |timedrops-dev-unionid-token-2026 |UNIONID_AUTH_TOKEN)
+                (:err msg) (Result :err msg)
+                (:ok resolved-unid)
+                  match (resolve-secret jwt-sec dev? |timedrops-dev-jwt-hs256-secret-key-2026! |APP_JWT_SECRET)
+                    (:err msg) (Result :err msg)
+                    (:ok resolved-jwt-str)
+                      let
+                          jwt-buf $ .to-utf8-bytes resolved-jwt-str
+                        if
+                          < (.len jwt-buf) 32
+                          Result :err "|APP_JWT_SECRET must be at least 32 UTF-8 bytes for HS256"
+                          match
+                            resolve-secret session-key-raw dev? |0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef |APP_SESSION_KEY
+                            (:err msg) (Result :err msg)
+                            (:ok resolved-session-raw)
+                              match (parse-session-key resolved-session-raw)
+                                (:err msg) (Result :err msg)
+                                (:ok session-buf)
+                                  Result :ok $ AppConfig :unionid-token resolved-unid :jwt-secret jwt-buf :session-key session-buf :cookie-name |timedrops_session :invite-code (non-empty-opt invite-code) :dev-mode dev?
+          :schema $ quote $ Fn (Option String) (Option String) (Option String) (Option String) (Option String)
+            -> $ Result AppConfig String
+          :tests $ [] $ %{} 'TestEntry (:name |config-fail-closed-and-key-formats)
+            :code $ quote $ do
+              assert= true $ .err? $ app.wasi.config/build-app-config None None None None None
+              assert= true $ .err? $ app.wasi.config/build-app-config (Some |dev) None None (Some |short-key) None
+              match
+                app.wasi.config/build-app-config (Some |dev) None None None None
+                (:err msg) (raise msg)
+                (:ok cfg)
+                  do
+                    assert= true $ :dev-mode cfg
+                    assert= |timedrops_session $ :cookie-name cfg
+                    assert= 32 $ .len $ :session-key cfg
+                    assert= None $ :invite-code cfg
+              match
+                app.wasi.config/build-app-config (Some |prod) (Some |unid-tok) (Some |0123456789abcdef0123456789abcdef) (Some |0123456789abcdef0123456789abcdef) (Some |secret-invite)
+                (:err msg) (raise msg)
+                (:ok cfg)
+                  do
+                    assert= false $ :dev-mode cfg
+                    assert= 32 $ .len $ :session-key cfg
+                    assert= (Some |secret-invite) (:invite-code cfg)
+            :tags $ #{} :pure
+        'dev-env? $ %{} 'CodeEntry
+          :code $ quote $ defn dev-env? (env-opt)
+            fn-type $ Fn (Option String) (-> Bool)
+            match env-opt
+              (:none) false
+              (:some raw)
+                let
+                    trimmed $ .trim raw "| "
+                  or (= trimmed |dev)
+                    or (= trimmed |development) (= trimmed |local)
+          :schema $ quote $ Fn (Option String) (-> Bool)
+        'load-app-config $ %{} 'CodeEntry
+          :code $ quote $ defn load-app-config ()
+            fn-type $ Fn
+              -> $ Result AppConfig String
+              :features :env :io
+            let
+                session-key-env $ match
+                  non-empty-opt $ get-env |APP_SESSION_KEY
+                  (:some v) (Some v)
+                  (:none) (get-env |APP_COOKIE_KEY_HEX)
+              build-app-config (get-env |APP_ENV) (get-env |UNIONID_AUTH_TOKEN) (get-env |APP_JWT_SECRET) session-key-env $ get-env |APP_INVITE_CODE
+          :schema $ quote $ Fn
+            -> $ Result AppConfig String
+            :features :env :io
+        'non-empty-opt $ %{} 'CodeEntry
+          :code $ quote $ defn non-empty-opt (opt)
+            fn-type $ Fn (Option String)
+              -> $ Option String
+            match opt
+              (:none) None
+              (:some raw)
+                let
+                    trimmed $ .trim raw "| "
+                  if (.empty? trimmed) None $ Some trimmed
+          :schema $ quote $ Fn (Option String)
+            -> $ Option String
+        'parse-session-key $ %{} 'CodeEntry
+          :code $ quote $ defn parse-session-key (raw)
+            fn-type $ Fn String $ -> (Result Buffer String)
+            if
+              = (.len raw) 64
+              match (hex->buffer raw)
+                (:ok buf)
+                  if
+                    = (.len buf) 32
+                    Result :ok buf
+                    Result :err "|APP_SESSION_KEY decoded hex length must be 32 bytes"
+                (:err _)
+                  Result :err "|APP_SESSION_KEY (64 chars) is not valid hexadecimal"
+              let
+                  raw-buf $ .to-utf8-bytes raw
+                if
+                  = (.len raw-buf) 32
+                  Result :ok raw-buf
+                  Result :err "|APP_SESSION_KEY must be 64 hex characters or 32 UTF-8 bytes"
           :schema $ quote $ Fn String
-            -> $ Result Unit rt/EngineError
-            :features :state
-        'main! $ %{} 'CodeEntry
-          :doc "|Entry stub for native calcit check/test compatibility"
-          :code $ quote $ defn main! () &unit
-          :schema $ quote $ Fn (-> Unit)
-        'on-connect $ %{} 'CodeEntry (:doc "|Handle a newly connected WebSocket session sid")
-          :code $ quote $ defwasm-export on-connect (sid now-ms)
-            let
-                sid-num $ &+ sid 0
-                now-num $ &+ now-ms 0
-                r @*reel
-                outcome $ model/apply-connect (:db r) sid-num
-                next-reel $ reel/TypedReelState :base (:base r) :db (:db outcome) :records (:records r) :merged? $ :merged? r
-              reset! *reel next-reel
+            -> $ Result Buffer String
+        'resolve-secret $ %{} 'CodeEntry
+          :code $ quote $ defn resolve-secret (opt dev? dev-fallback env-name)
+            fn-type $ Fn (Option String) Bool String String $ -> (Result String String)
+            match (non-empty-opt opt)
+              (:some val) (Result :ok val)
+              (:none)
+                if dev? (Result :ok dev-fallback)
+                  Result :err $ str "|missing required secret environment variable " env-name "| (set APP_ENV=dev to allow local development defaults)"
+          :schema $ quote $ Fn (Option String) Bool String String
+            -> $ Result String String
+      :ns $ %{} 'NsEntry $ :code
+        quote $ ns app.wasi.config $ :require
+          calcit.web.auth :refer $ hex->buffer
+    'app.wasi.db $ %{} 'FileEntry
+      :defs $ {}
+        'db-create-drop $ %{} 'CodeEntry
+          :code $ quote $ defn db-create-drop (backend req-id owner text dropped-at-ms)
+            fn-type $ Fn UnidBackend String String String Number
+              -> $ Result DropRecord UnidError
+              :features :io
+            let?
+                did $ db-next-id-from-query backend (str req-id |-next-did) "|from drops\naggregate { max_id = max id }"
               let
-                  frames $ sync-all-sessions! now-num
-                Result :ok $ rt/StepResult :frames frames :dirty false :reel-length $ rt/to-u32
-                  &list:count $ :records next-reel
-          :schema $ quote $ Fn UInt32 UInt64
-            -> $ Result rt/StepResult rt/EngineError
-            :features :state
-        'on-disconnect $ %{} 'CodeEntry
-          :doc "|Handle WebSocket disconnect and notify interested sessions"
-          :code $ quote $ defwasm-export on-disconnect (sid now-ms)
+                  d $ DropRecord :id did :owner-username owner :text text :dropped-at-ms dropped-at-ms
+                  q $ with-params
+                    query-request (str req-id |-ins-drop) "|insert drops $row\nreturning"
+                    {} $ |row $ encode-drop-row d
+                let?
+                    resp $ execute-backend backend q
+                  match
+                    .first $ :rows resp
+                    (:none)
+                      Result :err $ decode-err "|insert drops returned no rows"
+                    (:some row)
+                      match (decode-drop-row row)
+                        (:err msg)
+                          Result :err $ decode-err msg
+                        (:ok saved) (Result :ok saved)
+          :schema $ quote $ Fn UnidBackend String String String Number
+            -> $ Result DropRecord UnidError
+            :features :io
+        'db-delete-drop $ %{} 'CodeEntry
+          :code $ quote $ defn db-delete-drop (backend req-id id owner)
+            fn-type $ Fn UnidBackend String Number String
+              -> $ Result Bool UnidError
+              :features :io
             let
-                sid-num $ &+ sid 0
-                now-num $ &+ now-ms 0
-                r @*reel
-                outcome $ model/apply-disconnect (:db r) sid-num
-                next-reel $ reel/TypedReelState :base (:base r) :db (:db outcome) :records (:records r) :merged? $ :merged? r
-              reset! *reel next-reel
-              swap! *client-caches dissoc sid-num
+                q $ with-params
+                  query-request (str req-id |-del-drop) "|delete drops\nfilter id == $id && owner_username == $owner\nreturning"
+                  {}
+                    |id $ unid-int id
+                    |owner $ unid-text owner
+              let?
+                  resp $ execute-backend backend q
+                Result :ok $ >
+                  .len $ :rows resp
+                  , 0
+          :schema $ quote $ Fn UnidBackend String Number String
+            -> $ Result Bool UnidError
+            :features :io
+        'db-find-user-by-username $ %{} 'CodeEntry
+          :code $ quote $ defn db-find-user-by-username (backend req-id username)
+            fn-type $ Fn UnidBackend String String
+              -> $ Result (Option UserRecord) UnidError
+              :features :io
+            let
+                q $ with-params
+                  query-request (str req-id |-find-user) "|from users\nfilter username == $username\ntake 1"
+                  {} $ |username $ unid-text username
+              let?
+                  resp $ execute-backend backend q
+                match
+                  .first $ :rows resp
+                  (:none) (Result :ok None)
+                  (:some row)
+                    match (decode-user-row row)
+                      (:err msg)
+                        Result :err $ decode-err msg
+                      (:ok u)
+                        Result :ok $ Some u
+          :schema $ quote $ Fn UnidBackend String String
+            -> $ Result (Option UserRecord) UnidError
+            :features :io
+        'db-health $ %{} 'CodeEntry
+          :code $ quote $ defn db-health (backend)
+            fn-type $ Fn UnidBackend
+              -> $ Result HealthStatus UnidError
+              :features :io
+            health-backend backend
+          :schema $ quote $ Fn UnidBackend
+            -> $ Result HealthStatus UnidError
+            :features :io
+        'db-insert-user $ %{} 'CodeEntry
+          :code $ quote $ defn db-insert-user (backend req-id username nickname password-hash now-ms)
+            fn-type $ Fn UnidBackend String String String String Number
+              -> $ Result UserRecord UnidError
+              :features :io
+            let?
+                uid $ db-next-id-from-query backend (str req-id |-next-uid) "|from users\naggregate { max_id = max id }"
               let
-                  frames $ sync-all-sessions! now-num
-                Result :ok $ rt/StepResult :frames frames :dirty false :reel-length $ rt/to-u32
-                  &list:count $ :records next-reel
-          :schema $ quote $ Fn UInt32 UInt64
-            -> $ Result rt/StepResult rt/EngineError
-            :features :state
-        'on-message $ %{} 'CodeEntry
-          :doc "|Decode and apply one ws-edn client message via cumulo-reel.core/reel-reducer-pure"
-          :code $ quote $ defwasm-export on-message (sid payload op-id now-ms)
+                  user $ UserRecord :id uid :username username :nickname nickname :password-hash password-hash :created-at-ms now-ms
+                  q $ with-params
+                    query-request (str req-id |-ins-user) "|insert users $user\nreturning"
+                    {} $ |user $ encode-user-row user
+                let?
+                    resp $ execute-backend backend q
+                  match
+                    .first $ :rows resp
+                    (:none)
+                      Result :err $ decode-err "|insert users returned no rows"
+                    (:some row)
+                      match (decode-user-row row)
+                        (:err msg)
+                          Result :err $ decode-err msg
+                        (:ok saved-user) (Result :ok saved-user)
+          :schema $ quote $ Fn UnidBackend String String String String Number
+            -> $ Result UserRecord UnidError
+            :features :io
+        'db-list-drops $ %{} 'CodeEntry
+          :code $ quote $ defn db-list-drops (backend req-id owner)
+            fn-type $ Fn UnidBackend String String
+              -> $ Result (List DropRecord) UnidError
+              :features :io
             let
-                sid-num $ &+ sid 0
-                now-num $ &+ now-ms 0
-              match (model/parse-reel-op payload)
-                (:err msg)
-                  Result :err $ rt/classify-wire-error msg
-                (:ok action)
-                  let
-                      prev-reel @*reel
-                      dirty $ model/reel-op-mutates-storage? (:db prev-reel) action sid-num
-                      next-reel $ reel/reel-reducer-pure prev-reel model/apply-wire-op-db action sid-num op-id now-num true
-                    reset! *reel next-reel
+                q $ with-params
+                  query-request (str req-id |-list-drops) "|from drops\nfilter owner_username == $owner\nsort -dropped_at_ms"
+                  {} $ |owner $ unid-text owner
+              let?
+                  resp $ execute-backend backend q
+                decode-drop-rows-loop (:rows resp) 0
+                  .len $ :rows resp
+                  []
+          :schema $ quote $ Fn UnidBackend String String
+            -> $ Result (List DropRecord) UnidError
+            :features :io
+        'db-next-id-from-query $ %{} 'CodeEntry
+          :code $ quote $ defn db-next-id-from-query (backend req-id query-src)
+            fn-type $ Fn UnidBackend String String
+              -> $ Result Number UnidError
+              :features :io
+            let
+                q $ query-request req-id query-src
+              let?
+                  resp $ execute-backend backend q
+                match
+                  .first $ :rows resp
+                  (:none) (Result :ok 1)
+                  (:some row)
+                    match (decode-opt-int-col row |max_id)
+                      (:err msg)
+                        Result :err $ decode-err msg
+                      (:ok max-opt)
+                        match max-opt
+                          (:none) (Result :ok 1)
+                          (:some max-val)
+                            Result :ok $ + max-val 1
+          :schema $ quote $ Fn UnidBackend String String
+            -> $ Result Number UnidError
+            :features :io
+        'db-update-drop $ %{} 'CodeEntry
+          :code $ quote $ defn db-update-drop (backend req-id id owner text)
+            fn-type $ Fn UnidBackend String Number String String
+              -> $ Result (Option DropRecord) UnidError
+              :features :io
+            let
+                q $ with-params
+                  query-request (str req-id |-upd-drop) "|update drops\nfilter id == $id && owner_username == $owner\nset text = $text\nreturning"
+                  {}
+                    |id $ unid-int id
+                    |owner $ unid-text owner
+                    |text $ unid-text text
+              let?
+                  resp $ execute-backend backend q
+                match
+                  .first $ :rows resp
+                  (:none) (Result :ok None)
+                  (:some row)
+                    match (decode-drop-row row)
+                      (:err msg)
+                        Result :err $ decode-err msg
+                      (:ok saved)
+                        Result :ok $ Some saved
+          :schema $ quote $ Fn UnidBackend String Number String String
+            -> $ Result (Option DropRecord) UnidError
+            :features :io
+        'decode-drop-rows-loop $ %{} 'CodeEntry
+          :code $ quote $ defn decode-drop-rows-loop (rows idx n acc)
+            fn-type $ Fn
+              List $ Map String UnidValue
+              , Number Number (List DropRecord)
+                -> $ Result (List DropRecord) UnidError
+            if (>= idx n) (Result :ok acc)
+              match (.get rows idx)
+                (:none) (Result :ok acc)
+                (:some row)
+                  match (decode-drop-row row)
+                    (:err msg)
+                      Result :err $ decode-err msg
+                    (:ok d)
+                      recur rows (+ idx 1) n $ .append acc d
+          :schema $ quote $ Fn
+            List $ Map String UnidValue
+            , Number Number (List DropRecord)
+              -> $ Result (List DropRecord) UnidError
+        'decode-err $ %{} 'CodeEntry
+          :code $ quote $ defn decode-err (msg)
+            fn-type $ Fn String $ -> UnidError
+            unid-error |E_DECODE msg
+          :schema $ quote $ Fn String (-> UnidError)
+        'timedrops-wasi-backend $ %{} 'CodeEntry
+          :code $ quote $ defn timedrops-wasi-backend (cfg)
+            fn-type $ Fn AppConfig $ -> UnidBackend
+            wasi-backend $ with-bearer-token (default-client-config) (:unionid-token cfg)
+          :schema $ quote $ Fn AppConfig (-> UnidBackend)
+        'unid-error->api-error $ %{} 'CodeEntry
+          :code $ quote $ defn unid-error->api-error (err req-id)
+            fn-type $ Fn UnidError String $ -> ApiError
+            let
+                code $ :code err
+                msg $ :message err
+                base $ cond
+                    or (= code |E_UNIQUE) (= code |E_CONFLICT)
+                    conflict-error msg
+                  (or (= code |E_VALIDATION) (= code |E_SYNTAX))
+                    bad-request msg
+                  true $ bad-gateway $ str "|database error (" code "|): " msg
+              with-error-request-id base req-id
+          :schema $ quote $ Fn UnidError String (-> ApiError)
+      :ns $ %{} 'NsEntry $ :code
+        quote $ ns app.wasi.db $ :require
+          app.wasi.config :refer $ AppConfig
+          app.wasi.domain :refer $ DropRecord UserRecord conflict-error decode-drop-row decode-opt-int-col decode-user-row encode-drop-row encode-user-row
+          calcit.web.http :refer $ ApiError bad-gateway bad-request with-error-request-id
+          unionid.client :refer $ UnidBackend execute-backend health-backend wasi-backend
+          unionid.protocol :refer $ HealthStatus UnidError query-request unid-error with-params
+          unionid.wasi :refer $ default-client-config with-bearer-token
+          unionid.wire :refer $ UnidValue unid-int unid-text
+    'app.wasi.domain $ %{} 'FileEntry
+      :defs $ {}
+        'AuthUser $ %{} 'CodeEntry
+          :code $ quote $ defstruct AuthUser (:id Number) (:username String) (:nickname String)
+          :schema $ quote StructDef
+        'DropRecord $ %{} 'CodeEntry
+          :code $ quote $ defstruct DropRecord (:id Number) (:owner-username String) (:text String) (:dropped-at-ms Number)
+          :schema $ quote StructDef
+        'HealthInfo $ %{} 'CodeEntry
+          :code $ quote $ defstruct HealthInfo (:ok Bool) (:service String) (:db-ok Bool) (:read-only Bool)
+          :schema $ quote StructDef
+        'UserRecord $ %{} 'CodeEntry
+          :code $ quote $ defstruct UserRecord (:id Number) (:username String) (:nickname String) (:password-hash String) (:created-at-ms Number)
+          :schema $ quote StructDef
+        'conflict-error $ %{} 'CodeEntry
+          :code $ quote $ defn conflict-error (msg)
+            fn-type $ Fn String $ -> ApiError
+            ApiError :status (assert-type 409 UInt16) :code |CONFLICT :message msg :request-id None
+          :schema $ quote $ Fn String (-> ApiError)
+        'decode-drop-row $ %{} 'CodeEntry
+          :code $ quote $ defn decode-drop-row (row)
+            fn-type $ Fn (Map String UnidValue)
+              -> $ Result DropRecord String
+            let?
+                id $ row-safe-int row |id
+                owner $ row-text row |owner_username
+                text $ row-text row |text
+                dropped-at-ms $ row-safe-int row |dropped_at_ms
+              Result :ok $ DropRecord :id id :owner-username owner :text text :dropped-at-ms dropped-at-ms
+          :schema $ quote $ Fn (Map String UnidValue)
+            -> $ Result DropRecord String
+        'decode-opt-int-col $ %{} 'CodeEntry
+          :code $ quote $ defn decode-opt-int-col (row col)
+            fn-type $ Fn (Map String UnidValue) String $ ->
+              Result (Option Number) String
+            match (row-option row col)
+              (:err msg) (Result :err msg)
+              (:ok opt-val)
+                match opt-val
+                  (:none) (Result :ok None)
+                  (:some inner)
                     let
-                        frames $ sync-all-sessions! now-num
-                      Result :ok $ rt/StepResult :frames frames :dirty dirty :reel-length $ rt/to-u32
-                        &list:count $ :records next-reel
-          :schema $ quote $ Fn UInt32 String String UInt64
-            -> $ Result rt/StepResult rt/EngineError
-            :features :state
-          :tests $ [] $ %{} 'TestEntry (:name |multi-session-and-snapshot-restore)
-            :code $ quote $ let
-                _0 $ .unwrap $ init-state |
-                r0 $ .unwrap $ on-connect (rt/to-u32 1) (rt/to-u64 100)
-                _1 $ assert= 1 $ &list:count (:frames r0)
-                r1 $ .unwrap $ on-message (rt/to-u32 1) "|:: :user/sign-up $ [] |alice |123456" |u1 (rt/to-u64 101)
-                _2 $ assert= true $ :dirty r1
-                _3 $ assert= 1 $ &+ (:reel-length r1) 0
-                r2 $ .unwrap $ on-connect (rt/to-u32 2) (rt/to-u64 102)
-                r3 $ .unwrap $ on-message (rt/to-u32 2) "|:: :user/log-in $ [] |alice |123456" |op2 (rt/to-u64 103)
-                r4 $ .unwrap $ on-message (rt/to-u32 1) "|:: :timedrop/create-one $ {} (:time 1700000000000) (:text \"|First drop\")" |td1 (rt/to-u64 104)
-                _4 $ assert= true $ :dirty r4
-                snap $ export-snapshot
-                _5 $ assert= true $ .err? (init-state "|:: :bad (")
-                _6 $ assert= true $ .err?
-                  on-message (rt/to-u32 1) "|:: :bogus/op nil" |bad $ rt/to-u64 106
-                _7 $ .unwrap $ init-state snap
-                r5 $ .unwrap $ on-connect (rt/to-u32 3) (rt/to-u64 200)
-                r6 $ .unwrap $ on-message (rt/to-u32 3) "|:: :user/log-in $ [] |alice |123456" |op3 (rt/to-u64 201)
-                p6 $ :payload $ &list:nth (:frames r6) 0
-                changes6 $ .unwrap $ edn-diff/parse-patch-frame p6
-                _8 $ assert= true $ &>= (&list:count changes6) 1
-              , true
-        'reload! $ %{} 'CodeEntry (:doc "|Reload hook stub")
-          :code $ quote $ defn reload! () &unit
-          :schema $ quote $ Fn (-> Unit)
-        'sync-all-sessions! $ %{} 'CodeEntry
-          :doc "|Compute incremental TwigVal patches for all active sessions"
-          :code $ quote $ defn sync-all-sessions! (now-ms)
+                        tmp $ {} $ |v inner
+                      match (row-safe-int tmp |v)
+                        (:err msg) (Result :err msg)
+                        (:ok n)
+                          Result :ok $ Some n
+          :schema $ quote $ Fn (Map String UnidValue) String
+            -> $ Result (Option Number) String
+        'decode-user-row $ %{} 'CodeEntry
+          :code $ quote $ defn decode-user-row (row)
+            fn-type $ Fn (Map String UnidValue)
+              -> $ Result UserRecord String
+            let?
+                id $ row-safe-int row |id
+                username $ row-text row |username
+                nickname $ row-text row |nickname
+                phc $ row-text row |password_hash
+                created-at-ms $ row-safe-int row |created_at_ms
+              Result :ok $ UserRecord :id id :username username :nickname nickname :password-hash phc :created-at-ms created-at-ms
+          :schema $ quote $ Fn (Map String UnidValue)
+            -> $ Result UserRecord String
+        'drop->json $ %{} 'CodeEntry
+          :code $ quote $ defn drop->json (d)
+            fn-type $ Fn DropRecord $ -> JsonValue
+            JsonValue :object $ {}
+              |id $ JsonValue :number $ :id d
+              |owner_username $ JsonValue :string $ :owner-username d
+              |text $ JsonValue :string $ :text d
+              |dropped_at_ms $ JsonValue :number $ :dropped-at-ms d
+          :schema $ quote $ Fn DropRecord (-> JsonValue)
+        'encode-drop-row $ %{} 'CodeEntry
+          :code $ quote $ defn encode-drop-row (d)
+            fn-type $ Fn DropRecord $ -> UnidValue
+            unid-record $ {}
+              |id $ unid-int $ :id d
+              |owner_username $ unid-text $ :owner-username d
+              |text $ unid-text $ :text d
+              |dropped_at_ms $ unid-int $ :dropped-at-ms d
+          :schema $ quote $ Fn DropRecord (-> UnidValue)
+        'encode-user-row $ %{} 'CodeEntry
+          :code $ quote $ defn encode-user-row (u)
+            fn-type $ Fn UserRecord $ -> UnidValue
+            unid-record $ {}
+              |id $ unid-int $ :id u
+              |username $ unid-text $ :username u
+              |nickname $ unid-text $ :nickname u
+              |password_hash $ unid-text $ :password-hash u
+              |created_at_ms $ unid-int $ :created-at-ms u
+          :schema $ quote $ Fn UserRecord (-> UnidValue)
+        'expect-json-object $ %{} 'CodeEntry
+          :code $ quote $ defn expect-json-object (doc)
+            fn-type $ Fn JsonValue $ ->
+              Result (Map String JsonValue) String
+            match doc
+              (:object obj) (Result :ok obj)
+              _ $ Result :err "|expected JSON object"
+          :schema $ quote $ Fn JsonValue
+            -> $ Result (Map String JsonValue) String
+        'has-whitespace-loop $ %{} 'CodeEntry
+          :code $ quote $ defn has-whitespace-loop (s i n)
+            fn-type $ Fn String Number Number $ -> Bool
+            if (>= i n) false $ match (.get s i)
+              (:none) false
+              (:some ch)
+                if
+                  or (= ch "| ")
+                    or (= ch "|\t")
+                      or (= ch "|\n") (= ch "|")
+                  , true $ recur s (+ i 1) n
+          :schema $ quote $ Fn String Number Number (-> Bool)
+        'json->auth-user $ %{} 'CodeEntry
+          :code $ quote $ defn json->auth-user (doc)
+            fn-type $ Fn JsonValue $ -> (Result AuthUser String)
+            let?
+                obj $ expect-json-object doc
+                id $ json-req-int obj |id
+                username $ json-req-string obj |username
+                nickname $ json-req-string obj |nickname
+              Result :ok $ AuthUser :id id :username username :nickname nickname
+          :schema $ quote $ Fn JsonValue
+            -> $ Result AuthUser String
+        'json->drop $ %{} 'CodeEntry
+          :code $ quote $ defn json->drop (doc)
+            fn-type $ Fn JsonValue $ -> (Result DropRecord String)
+            let?
+                obj $ expect-json-object doc
+                id $ json-req-int obj |id
+                owner $ json-req-string obj |owner_username
+                text $ json-req-string obj |text
+                dropped-at-ms $ json-req-int obj |dropped_at_ms
+              Result :ok $ DropRecord :id id :owner-username owner :text text :dropped-at-ms dropped-at-ms
+          :schema $ quote $ Fn JsonValue
+            -> $ Result DropRecord String
+        'json->drops-loop $ %{} 'CodeEntry
+          :code $ quote $ defn json->drops-loop (items idx n acc)
+            fn-type $ Fn (List JsonValue) Number Number (List DropRecord)
+              -> $ Result (List DropRecord) String
+            if (>= idx n) (Result :ok acc)
+              match (.get items idx)
+                (:none) (Result :ok acc)
+                (:some item)
+                  match (json->drop item)
+                    (:err msg) (Result :err msg)
+                    (:ok d)
+                      recur items (+ idx 1) n $ .append acc d
+          :schema $ quote $ Fn (List JsonValue) Number Number (List DropRecord)
+            -> $ Result (List DropRecord) String
+        'json->health-info $ %{} 'CodeEntry
+          :code $ quote $ defn json->health-info (doc)
+            fn-type $ Fn JsonValue $ -> (Result HealthInfo String)
+            let?
+                obj $ expect-json-object doc
+                ok? $ json-req-bool obj |ok
+                svc $ json-req-string obj |service
+                db-obj $ json-req-object obj |db
+                db-ok $ json-req-bool db-obj |ok
+                ro $ json-req-bool db-obj |read_only
+              Result :ok $ HealthInfo :ok ok? :service svc :db-ok db-ok :read-only ro
+          :schema $ quote $ Fn JsonValue
+            -> $ Result HealthInfo String
+        'json-req-array $ %{} 'CodeEntry
+          :code $ quote $ defn json-req-array (obj k)
+            fn-type $ Fn (Map String JsonValue) String $ ->
+              Result (List JsonValue) String
+            match (.get obj k)
+              (:none)
+                Result :err $ str "|missing required field " k
+              (:some v)
+                match v
+                  (:array items) (Result :ok items)
+                  _ $ Result :err $ str "|field " k "| must be an array"
+          :schema $ quote $ Fn (Map String JsonValue) String
+            -> $ Result (List JsonValue) String
+        'json-req-bool $ %{} 'CodeEntry
+          :code $ quote $ defn json-req-bool (obj k)
+            fn-type $ Fn (Map String JsonValue) String $ -> (Result Bool String)
+            match (.get obj k)
+              (:none)
+                Result :err $ str "|missing required field " k
+              (:some v)
+                match v
+                  (:bool b) (Result :ok b)
+                  _ $ Result :err $ str "|field " k "| must be a boolean"
+          :schema $ quote $ Fn (Map String JsonValue) String
+            -> $ Result Bool String
+        'json-req-int $ %{} 'CodeEntry
+          :code $ quote $ defn json-req-int (obj k)
+            fn-type $ Fn (Map String JsonValue) String $ -> (Result Number String)
+            match (.get obj k)
+              (:none)
+                Result :err $ str "|missing required field " k
+              (:some v)
+                match v
+                  (:number n) (Result :ok n)
+                  _ $ Result :err $ str "|field " k "| must be an integer"
+          :schema $ quote $ Fn (Map String JsonValue) String
+            -> $ Result Number String
+        'json-req-object $ %{} 'CodeEntry
+          :code $ quote $ defn json-req-object (obj k)
+            fn-type $ Fn (Map String JsonValue) String $ ->
+              Result (Map String JsonValue) String
+            match (.get obj k)
+              (:none)
+                Result :err $ str "|missing required field " k
+              (:some v)
+                match v
+                  (:object inner) (Result :ok inner)
+                  _ $ Result :err $ str "|field " k "| must be an object"
+          :schema $ quote $ Fn (Map String JsonValue) String
+            -> $ Result (Map String JsonValue) String
+        'json-req-string $ %{} 'CodeEntry
+          :code $ quote $ defn json-req-string (obj k)
+            fn-type $ Fn (Map String JsonValue) String $ -> (Result String String)
+            match (.get obj k)
+              (:none)
+                Result :err $ str "|missing required field " k
+              (:some v)
+                match v
+                  (:string s) (Result :ok s)
+                  _ $ Result :err $ str "|field " k "| must be a string"
+          :schema $ quote $ Fn (Map String JsonValue) String
+            -> $ Result String String
+        'normalize-username $ %{} 'CodeEntry
+          :code $ quote $ defn normalize-username (raw)
+            fn-type $ Fn String $ -> (Result String String)
             let
-                r @*reel
-                db $ :db r
-                rlen $ &list:count $ :records r
-                caches @*client-caches
-                init-acc $ SyncAcc :caches caches :frames $ []
-                next-state $ &map:fold-kv (:sessions db) init-acc $ fn (acc sid sess)
-                  let
-                      next-view $ model/project-client-twig db sess rlen now-ms
-                      prev? $ &map:get caches sid
-                      patch? $ edn-diff/diff-client-twig prev? next-view
-                    match patch?
-                      (:none) acc
-                      (:some payload)
-                        let
-                            next-caches $ assoc (:caches acc) sid next-view
-                            next-frames $ append (:frames acc)
-                              rt/OutboundFrame :sid (rt/to-u32 sid) :payload payload
-                          SyncAcc :caches next-caches :frames next-frames
-              reset! *client-caches $ :caches next-state
-              :frames next-state
+                trimmed $ .trim raw "| "
+                n $ .len trimmed
+              cond
+                  < n 2
+                  Result :err "|username must be at least 2 characters"
+                (> n 32) (Result :err "|username must be at most 32 characters")
+                (has-whitespace-loop trimmed 0 n) (Result :err "|username cannot contain whitespace")
+                true $ Result :ok trimmed
+          :schema $ quote $ Fn String
+            -> $ Result String String
+        'user->public-json $ %{} 'CodeEntry
+          :code $ quote $ defn user->public-json (u)
+            fn-type $ Fn UserRecord $ -> JsonValue
+            JsonValue :object $ {}
+              |id $ JsonValue :number $ :id u
+              |username $ JsonValue :string $ :username u
+              |nickname $ JsonValue :string $ :nickname u
+          :schema $ quote $ Fn UserRecord (-> JsonValue)
+        'validate-drop-text $ %{} 'CodeEntry
+          :code $ quote $ defn validate-drop-text (raw)
+            fn-type $ Fn String $ -> (Result String String)
+            let
+                trimmed $ .trim raw "| "
+              if
+                > (.len trimmed) 2000
+                Result :err "|drop text must be at most 2000 characters"
+                Result :ok trimmed
+          :schema $ quote $ Fn String
+            -> $ Result String String
+        'validate-password $ %{} 'CodeEntry
+          :code $ quote $ defn validate-password (raw)
+            fn-type $ Fn String $ -> (Result String String)
+            let
+                n $ .len raw
+              cond
+                  < n 8
+                  Result :err "|password must be at least 8 characters"
+                (> n 128) (Result :err "|password must be at most 128 characters")
+                true $ Result :ok raw
+          :schema $ quote $ Fn String
+            -> $ Result String String
+      :ns $ %{} 'NsEntry $ :code
+        quote $ ns app.wasi.domain $ :require
+          calcit.web.http :refer $ ApiError
+          unionid.wire :refer $ UnidValue row-option row-safe-int row-text unid-int unid-record unid-text
+    'app.wasi.http $ %{} 'FileEntry
+      :defs $ {}
+        'app-middlewares $ %{} 'CodeEntry
+          :code $ quote $ defn app-middlewares ()
+            fn-type $ Fn
+              -> $ List $ Fn WebContext
+                Fn WebContext (-> HttpResponse) (:features :io)
+                -> HttpResponse
+                :features :io
+              :features :io
+            let
+                cors-cfg $ CorsConfig :allowed-origins ([] |http://127.0.0.1:8080 |http://localhost:8080 |http://127.0.0.1:3000 |http://localhost:3000) :allowed-methods ([] |GET |POST |PUT |DELETE |OPTIONS) :allowed-headers ([] |Authorization |Content-Type |X-Request-Id) :exposed-headers ([] |X-Request-Id |ETag) :allow-credentials true :max-age-seconds 600
+              [] (cors-middleware cors-cfg) security-headers-middleware
+          :schema $ quote $ Fn
+            -> $ List $ Fn WebContext
+              Fn WebContext (-> HttpResponse) (:features :io)
+              -> HttpResponse
+              :features :io
+            :features :io
+        'app-routes $ %{} 'CodeEntry
+          :code $ quote $ defn app-routes (cfg backend)
+            fn-type $ Fn AppConfig UnidBackend $ -> (List Route)
+            let
+                auth-mw $ bearer-or-cookie-auth-middleware (:jwt-secret cfg) (:session-key cfg) (:cookie-name cfg)
+                public-routes $ []
+                  Route :method (HttpMethod :get) :pattern |/health :handler $ make-health-handler backend
+                  Route :method (HttpMethod :post) :pattern |/api/auth/register :handler $ make-register-handler cfg backend
+                  Route :method (HttpMethod :post) :pattern |/api/auth/login :handler $ make-login-handler cfg backend
+                  Route :method (HttpMethod :post) :pattern |/api/auth/logout :handler $ make-logout-handler cfg
+                authed-routes $ wrap-routes ([] auth-mw)
+                  []
+                    Route :method (HttpMethod :get) :pattern |/api/auth/me :handler $ make-me-handler backend
+                    Route :method (HttpMethod :get) :pattern |/api/drops :handler $ make-list-drops-handler backend
+                    Route :method (HttpMethod :post) :pattern |/api/drops :handler $ make-create-drop-handler backend
+                    Route :method (HttpMethod :put) :pattern |/api/drops/:id :handler $ make-update-drop-handler backend
+                    Route :method (HttpMethod :delete) :pattern |/api/drops/:id :handler $ make-delete-drop-handler backend
+              .concat public-routes authed-routes
+          :schema $ quote $ Fn AppConfig UnidBackend
+            -> $ List Route
+          :tests $ []
+            %{} 'TestEntry (:name |argon2id-and-invite-code-gate)
+              :code $ quote $ do
+                match (calcit.web.auth/hash-password |super-secret-pass-2026)
+                  (:err msg) (raise msg)
+                  (:ok phc)
+                    do
+                      assert= (Result :ok true) (calcit.web.auth/verify-password |super-secret-pass-2026 phc)
+                      assert= (Result :ok false) (calcit.web.auth/verify-password |wrong-password phc)
+                let
+                    cfg-no-invite $ .unwrap $ app.wasi.config/build-app-config (Some |dev) None None None None
+                    cfg-with-invite $ .unwrap $ app.wasi.config/build-app-config (Some |dev) None None None (Some |INVITE-2026)
+                    alice-row $ {}
+                      |id $ unionid.wire/unid-int 1
+                      |username $ unionid.wire/unid-text |alice
+                      |nickname $ unionid.wire/unid-text |Alice
+                      |password_hash $ unionid.wire/unid-text |phc
+                      |created_at_ms $ unionid.wire/unid-int 1700000000000
+                    store $ -> (unionid.mock/empty-mock-store)
+                      unionid.mock/with-mock-rows "|from users\naggregate { max_id = max id }" ([]) ([])
+                      unionid.mock/with-mock-rows "|insert users $user\nreturning" ([]) ([] alice-row)
+                    backend $ unionid.client/mock-backend store
+                    reg-body $ .to-json $ JsonValue :object
+                      {}
+                        |username $ JsonValue :string |alice
+                        |password $ JsonValue :string |password1234
+                        |invite_code $ JsonValue :string |INVITE-2026
+                        |nickname $ JsonValue :string |Alice
+                    bad-invite-body $ .to-json $ JsonValue :object
+                      {}
+                        |username $ JsonValue :string |alice
+                        |password $ JsonValue :string |password1234
+                        |invite_code $ JsonValue :string |WRONG-CODE
+                    mk-req $ fn (body-str)
+                      fn-type $ Fn String $ -> HttpRequest
+                      HttpRequest :method (HttpMethod :post) :path |/api/auth/register :headers
+                        [] $ calcit.web.http/make-header |content-type |application/json
+                        , :body $ HttpBody :text body-str
+                    resp-closed $ .unwrap $ app.wasi.http/handle-request-with-backend cfg-no-invite backend (mk-req reg-body)
+                    resp-wrong $ .unwrap $ app.wasi.http/handle-request-with-backend cfg-with-invite backend (mk-req bad-invite-body)
+                    resp-ok $ .unwrap $ app.wasi.http/handle-request-with-backend cfg-with-invite backend (mk-req reg-body)
+                  assert= (assert-type 403 UInt16) (:status resp-closed)
+                  assert= (assert-type 403 UInt16) (:status resp-wrong)
+                  assert= (assert-type 201 UInt16) (:status resp-ok)
+              :tags $ #{} :io
+            %{} 'TestEntry (:name |strict-two-user-data-isolation)
+              :code $ quote $ let
+                  cfg $ .unwrap $ app.wasi.config/build-app-config (Some |dev) None None None (Some |DROP-KEY)
+                  now-ms $ floor $ unix-time-ms
+                  p-alice $ calcit.web.auth/AuthPrincipal :subject |alice :roles ([] |user) :issued-at-ms now-ms :expires-at-ms (+ now-ms 3600000) :session-id |sess-a
+                  p-bob $ calcit.web.auth/AuthPrincipal :subject |bob :roles ([] |user) :issued-at-ms now-ms :expires-at-ms (+ now-ms 3600000) :session-id |sess-b
+                  tok-a $ .unwrap $ calcit.web.auth/sign-jwt-hs256 (:jwt-secret cfg) p-alice
+                  tok-b $ .unwrap $ calcit.web.auth/sign-jwt-hs256 (:jwt-secret cfg) p-bob
+                  alice-drop-row $ {}
+                    |id $ unionid.wire/unid-int 10
+                    |owner_username $ unionid.wire/unid-text |alice
+                    |text $ unionid.wire/unid-text |alice-private-drop
+                    |dropped_at_ms $ unionid.wire/unid-int now-ms
+                  alice-store $ -> (unionid.mock/empty-mock-store)
+                    unionid.mock/with-mock-rows "|from drops\nfilter owner_username == $owner\nsort -dropped_at_ms" ([]) ([] alice-drop-row)
+                  bob-empty-store $ -> (unionid.mock/empty-mock-store)
+                    unionid.mock/with-mock-rows "|from drops\nfilter owner_username == $owner\nsort -dropped_at_ms" ([]) ([])
+                    unionid.mock/with-mock-rows "|update drops\nfilter id == $id && owner_username == $owner\nset text = $text\nreturning" ([]) ([])
+                    unionid.mock/with-mock-rows "|delete drops\nfilter id == $id && owner_username == $owner\nreturning" ([]) ([])
+                  run-req! $ fn (store method path tok body-opt)
+                    fn-type $ Fn unionid.mock/UnidMockStore HttpMethod String String (Option String) (-> HttpResponse) (:features :io)
+                    let
+                        hdrs $ [] (calcit.web.http/make-header |content-type |application/json)
+                          calcit.web.http/make-header |authorization $ str "|Bearer " tok
+                        body $ match body-opt
+                          (:none) (HttpBody :empty)
+                          (:some s) (HttpBody :text s)
+                        req $ HttpRequest :method method :path path :headers hdrs :body body
+                      .unwrap $ app.wasi.http/handle-request-with-backend cfg (unionid.client/mock-backend store) req
+                  body-text $ fn (resp)
+                    fn-type $ Fn HttpResponse $ -> String
+                    match (:body resp)
+                      (:text s) s
+                      _ |
+                  a-drops-resp $ run-req! alice-store (HttpMethod :get) |/api/drops tok-a None
+                  a-drops-obj $ .unwrap $ app.wasi.domain/expect-json-object
+                    .unwrap $ json:parse $ body-text a-drops-resp
+                  a-drops-arr $ .unwrap $ app.wasi.domain/json-req-array a-drops-obj |drops
+                  b-drops-resp $ run-req! bob-empty-store (HttpMethod :get) |/api/drops tok-b None
+                  b-drops-obj $ .unwrap $ app.wasi.domain/expect-json-object
+                    .unwrap $ json:parse $ body-text b-drops-resp
+                  b-drops-arr $ .unwrap $ app.wasi.domain/json-req-array b-drops-obj |drops
+                  b-put-a-drop $ run-req! bob-empty-store (HttpMethod :put) |/api/drops/10 tok-b $ Some
+                    .to-json $ JsonValue :object $ {}
+                      |text $ JsonValue :string |hijacked
+                  b-del-a-drop $ run-req! bob-empty-store (HttpMethod :delete) |/api/drops/10 tok-b None
+                assert= (assert-type 200 UInt16) (:status a-drops-resp)
+                assert= 1 $ .len a-drops-arr
+                assert= (assert-type 200 UInt16) (:status b-drops-resp)
+                assert= 0 $ .len b-drops-arr
+                assert= (assert-type 404 UInt16) (:status b-put-a-drop)
+                assert= (assert-type 404 UInt16) (:status b-del-a-drop)
+              :tags $ #{} :io
+        'handle-request $ %{} 'CodeEntry
+          :code $ quote $ defn handle-request (req)
+            fn-type $ Fn HttpRequest
+              -> $ Result HttpResponse String
+              :features :env :io
+            match (load-app-config)
+              (:err msg)
+                Result :ok $ error-response $ internal-error msg
+              (:ok cfg)
+                handle-request-with-backend cfg (timedrops-wasi-backend cfg) req
+          :schema $ quote $ Fn HttpRequest
+            -> $ Result HttpResponse String
+            :features :env :io
+        'handle-request-with-backend $ %{} 'CodeEntry
+          :code $ quote $ defn handle-request-with-backend (cfg backend req)
+            fn-type $ Fn AppConfig UnidBackend HttpRequest
+              -> $ Result HttpResponse String
+              :features :io
+            serve-http (app-middlewares) (app-routes cfg backend) req
+          :schema $ quote $ Fn AppConfig UnidBackend HttpRequest
+            -> $ Result HttpResponse String
+            :features :io
+        'issue-auth-response $ %{} 'CodeEntry
+          :code $ quote $ defn issue-auth-response (cfg ctx status user)
+            fn-type $ Fn AppConfig WebContext UInt16 UserRecord
+              -> $ Result HttpResponse ApiError
+              :features :io
+            let
+                now-ms $ now-epoch-ms
+                principal $ AuthPrincipal :subject (:username user) :roles ([] |user) :issued-at-ms now-ms :expires-at-ms (+ now-ms 2592000000) :session-id $ :request-id ctx
+              let?
+                  jwt $ map-err->api-error
+                    sign-jwt-hs256 (:jwt-secret cfg) principal
+                    fn (msg)
+                      fn-type $ Fn String $ -> ApiError
+                      internal-error $ str "|JWT signing error: " msg
+                  sealed-sid $ map-err->api-error
+                    seal-session (:session-key cfg) (:cookie-name cfg) principal
+                    fn (msg)
+                      fn-type $ Fn String $ -> ApiError
+                      internal-error $ str "|session seal error: " msg
+                let
+                    cookie-hdr $ set-cookie-header (:cookie-name cfg) sealed-sid $ session-cookie-spec cfg
+                    payload $ JsonValue :object $ {}
+                      |ok $ JsonValue :bool true
+                      |token $ JsonValue :string jwt
+                      |user $ user->public-json user
+                  Result :ok $ with-header (json-response status payload) (:name cookie-hdr) (:value cookie-hdr)
+          :schema $ quote $ Fn AppConfig WebContext UInt16 UserRecord
+            -> $ Result HttpResponse ApiError
+            :features :io
+        'make-create-drop-handler $ %{} 'CodeEntry
+          :code $ quote $ defn make-create-drop-handler (backend)
+            fn-type $ Fn UnidBackend $ ->
+              Fn WebContext (-> HttpResponse) (:features :io)
+            authed-handler $ fn (ctx principal)
+              fn-type $ Fn WebContext AuthPrincipal
+                -> $ Result HttpResponse ApiError
+                :features :io
+              let?
+                  doc $ read-json-body (:request ctx) 32768
+                  obj $ require-json-object doc
+                  raw-text $ json-opt-str obj |text |
+                  text $ or-bad-request $ validate-drop-text raw-text
+                  dropped-at-ms $ json-opt-int obj |dropped_at_ms $ now-epoch-ms
+                  saved $ unid-res (:request-id ctx)
+                    db-create-drop backend (:request-id ctx) (:subject principal) text dropped-at-ms
+                Result :ok $ created-json $ JsonValue :object
+                  {}
+                    |ok $ JsonValue :bool true
+                    |drop $ drop->json saved
+          :schema $ quote $ Fn UnidBackend
+            -> $ Fn WebContext (-> HttpResponse) (:features :io)
+        'make-delete-drop-handler $ %{} 'CodeEntry
+          :code $ quote $ defn make-delete-drop-handler (backend)
+            fn-type $ Fn UnidBackend $ ->
+              Fn WebContext (-> HttpResponse) (:features :io)
+            authed-handler $ fn (ctx principal)
+              fn-type $ Fn WebContext AuthPrincipal
+                -> $ Result HttpResponse ApiError
+                :features :io
+              let?
+                  did $ or-bad-request $ parse-route-id ctx
+                  deleted? $ unid-res (:request-id ctx)
+                    db-delete-drop backend (:request-id ctx) did $ :subject principal
+                if deleted?
+                  Result :ok $ ok-json $ JsonValue :object
+                    {}
+                      |ok $ JsonValue :bool true
+                      |deleted_id $ JsonValue :number did
+                  Result :err $ not-found "|drop not found"
+          :schema $ quote $ Fn UnidBackend
+            -> $ Fn WebContext (-> HttpResponse) (:features :io)
+        'make-health-handler $ %{} 'CodeEntry
+          :code $ quote $ defn make-health-handler (backend)
+            fn-type $ Fn UnidBackend $ ->
+              Fn WebContext (-> HttpResponse) (:features :io)
+            result-handler $ fn (ctx)
+              fn-type $ Fn WebContext
+                -> $ Result HttpResponse ApiError
+                :features :io
+              let?
+                  st $ unid-res (:request-id ctx) (db-health backend)
+                Result :ok $ ok-json $ JsonValue :object
+                  {}
+                    |ok $ JsonValue :bool $ :ok st
+                    |service $ JsonValue :string |timedrops
+                    |db $ JsonValue :object $ {}
+                      |ok $ JsonValue :bool $ :ok st
+                      |read_only $ JsonValue :bool $ :read-only st
+          :schema $ quote $ Fn UnidBackend
+            -> $ Fn WebContext (-> HttpResponse) (:features :io)
+        'make-list-drops-handler $ %{} 'CodeEntry
+          :code $ quote $ defn make-list-drops-handler (backend)
+            fn-type $ Fn UnidBackend $ ->
+              Fn WebContext (-> HttpResponse) (:features :io)
+            authed-handler $ fn (ctx principal)
+              fn-type $ Fn WebContext AuthPrincipal
+                -> $ Result HttpResponse ApiError
+                :features :io
+              let?
+                  drops $ unid-res (:request-id ctx)
+                    db-list-drops backend (:request-id ctx) (:subject principal)
+                Result :ok $ ok-json $ JsonValue :object
+                  {}
+                    |ok $ JsonValue :bool true
+                    |drops $ JsonValue :array $ .map drops drop->json
+          :schema $ quote $ Fn UnidBackend
+            -> $ Fn WebContext (-> HttpResponse) (:features :io)
+        'make-login-handler $ %{} 'CodeEntry
+          :code $ quote $ defn make-login-handler (cfg backend)
+            fn-type $ Fn AppConfig UnidBackend $ ->
+              Fn WebContext (-> HttpResponse) (:features :io)
+            result-handler $ fn (ctx)
+              fn-type $ Fn WebContext
+                -> $ Result HttpResponse ApiError
+                :features :io
+              let?
+                  doc $ read-json-body (:request ctx) 16384
+                  obj $ require-json-object doc
+                  raw-username $ json-req-str obj |username
+                  username $ or-bad-request $ normalize-username raw-username
+                  password $ json-req-str obj |password
+                  user-opt $ unid-res (:request-id ctx)
+                    db-find-user-by-username backend (:request-id ctx) username
+                  user $ option-or-err user-opt $ unauthorized "|invalid username or password"
+                  valid? $ map-err->api-error
+                    verify-password password $ :password-hash user
+                    fn (msg)
+                      fn-type $ Fn String $ -> ApiError
+                      internal-error $ str "|password verification error: " msg
+                  _ $ if valid? (Result :ok &unit)
+                    Result :err $ unauthorized "|invalid username or password"
+                issue-auth-response cfg ctx (assert-type 200 UInt16) user
+          :schema $ quote $ Fn AppConfig UnidBackend
+            -> $ Fn WebContext (-> HttpResponse) (:features :io)
+        'make-logout-handler $ %{} 'CodeEntry
+          :code $ quote $ defn make-logout-handler (cfg)
+            fn-type $ Fn AppConfig $ ->
+              Fn WebContext (-> HttpResponse) (:features :io)
+            fn (ctx)
+              fn-type $ Fn WebContext (-> HttpResponse) (:features :io)
+              let
+                  clr-hdr $ clear-cookie-header (:cookie-name cfg) (session-cookie-spec cfg)
+                  body $ JsonValue :object $ {}
+                    |ok $ JsonValue :bool true
+                    |request_id $ JsonValue :string $ :request-id ctx
+                with-header (ok-json body) (:name clr-hdr) (:value clr-hdr)
+          :schema $ quote $ Fn AppConfig
+            -> $ Fn WebContext (-> HttpResponse) (:features :io)
+        'make-me-handler $ %{} 'CodeEntry
+          :code $ quote $ defn make-me-handler (backend)
+            fn-type $ Fn UnidBackend $ ->
+              Fn WebContext (-> HttpResponse) (:features :io)
+            authed-handler $ fn (ctx principal)
+              fn-type $ Fn WebContext AuthPrincipal
+                -> $ Result HttpResponse ApiError
+                :features :io
+              let?
+                  user-opt $ unid-res (:request-id ctx)
+                    db-find-user-by-username backend (:request-id ctx) (:subject principal)
+                  user $ option-or-err user-opt $ unauthorized "|user not found"
+                Result :ok $ ok-json $ JsonValue :object
+                  {}
+                    |ok $ JsonValue :bool true
+                    |user $ user->public-json user
+          :schema $ quote $ Fn UnidBackend
+            -> $ Fn WebContext (-> HttpResponse) (:features :io)
+        'make-register-handler $ %{} 'CodeEntry
+          :code $ quote $ defn make-register-handler (cfg backend)
+            fn-type $ Fn AppConfig UnidBackend $ ->
+              Fn WebContext (-> HttpResponse) (:features :io)
+            result-handler $ fn (ctx)
+              fn-type $ Fn WebContext
+                -> $ Result HttpResponse ApiError
+                :features :io
+              let?
+                  expected-invite $ option-or-err (:invite-code cfg)
+                    forbidden "|registration is closed: APP_INVITE_CODE is not configured"
+                  doc $ read-json-body (:request ctx) 16384
+                  obj $ require-json-object doc
+                  provided-invite $ map-err->api-error (json-req-str obj |invite_code)
+                    fn (_)
+                      fn-type $ Fn ApiError $ -> ApiError
+                      forbidden "|invite_code is required"
+                  _ $ if (verify-shared-secret expected-invite provided-invite) (Result :ok &unit)
+                    Result :err $ forbidden "|invalid invite_code"
+                  raw-username $ json-req-str obj |username
+                  username $ or-bad-request $ normalize-username raw-username
+                  raw-password $ json-req-str obj |password
+                  password $ or-bad-request $ validate-password raw-password
+                  raw-nick-str $ json-opt-str obj |nickname |
+                let
+                    raw-nick $ .trim raw-nick-str "| "
+                    nickname $ if (.empty? raw-nick) username raw-nick
+                  let?
+                      phc $ map-err->api-error (hash-password password)
+                        fn (msg)
+                          fn-type $ Fn String $ -> ApiError
+                          internal-error $ str "|Argon2id error: " msg
+                      saved-user $ unid-res (:request-id ctx)
+                        db-insert-user backend (:request-id ctx) username nickname phc $ now-epoch-ms
+                    issue-auth-response cfg ctx (assert-type 201 UInt16) saved-user
+          :schema $ quote $ Fn AppConfig UnidBackend
+            -> $ Fn WebContext (-> HttpResponse) (:features :io)
+        'make-update-drop-handler $ %{} 'CodeEntry
+          :code $ quote $ defn make-update-drop-handler (backend)
+            fn-type $ Fn UnidBackend $ ->
+              Fn WebContext (-> HttpResponse) (:features :io)
+            authed-handler $ fn (ctx principal)
+              fn-type $ Fn WebContext AuthPrincipal
+                -> $ Result HttpResponse ApiError
+                :features :io
+              let?
+                  did $ or-bad-request $ parse-route-id ctx
+                  doc $ read-json-body (:request ctx) 32768
+                  obj $ require-json-object doc
+                  raw-text $ json-req-str obj |text
+                  text $ or-bad-request $ validate-drop-text raw-text
+                  drop-opt $ unid-res (:request-id ctx)
+                    db-update-drop backend (:request-id ctx) did (:subject principal) text
+                  saved $ or-not-found drop-opt "|drop not found"
+                Result :ok $ ok-json $ JsonValue :object
+                  {}
+                    |ok $ JsonValue :bool true
+                    |drop $ drop->json saved
+          :schema $ quote $ Fn UnidBackend
+            -> $ Fn WebContext (-> HttpResponse) (:features :io)
+        'now-epoch-ms $ %{} 'CodeEntry
+          :code $ quote $ defn now-epoch-ms ()
+            fn-type $ Fn (-> Number) (:features :io)
+            floor $ unix-time-ms
+          :schema $ quote $ Fn (-> Number) (:features :io)
+        'parse-route-id $ %{} 'CodeEntry
+          :code $ quote $ defn parse-route-id (ctx)
+            fn-type $ Fn WebContext $ -> (Result Number String)
+            match (route-param ctx |id)
+              (:none) (Result :err "|missing ':id' route parameter")
+              (:some raw-id)
+                match (parse-strict-int raw-id)
+                  (:err msg)
+                    Result :err $ str "|invalid id: " msg
+                  (:ok n)
+                    if (< n 1) (Result :err "|id must be a positive integer") (Result :ok n)
+          :schema $ quote $ Fn WebContext
+            -> $ Result Number String
+        'reload! $ %{} 'CodeEntry
+          :code $ quote $ defn reload! ()
+            fn-type $ Fn $ -> Unit
+            , &unit
+          :schema $ quote $ Fn (-> Unit)
+        'session-cookie-spec $ %{} 'CodeEntry
+          :code $ quote $ defn session-cookie-spec (cfg)
+            fn-type $ Fn AppConfig $ -> CookieSpec
+            CookieSpec :path |/ :max-age (Some 2592000) :http-only true :secure
+              not $ :dev-mode cfg
+              , :same-site $ SameSite :lax
+          :schema $ quote $ Fn AppConfig (-> CookieSpec)
+        'unid-res $ %{} 'CodeEntry
+          :code $ quote $ defn unid-res (req-id res)
+            map-err->api-error res $ fn (err)
+              fn-type $ Fn UnidError $ -> ApiError
+              unid-error->api-error err req-id
+          :schema $ quote $ Fn String (Result T UnidError)
+            -> $ Result T ApiError
+            :generics T
+      :ns $ %{} 'NsEntry $ :code
+        quote $ ns app.wasi.http $ :require
+          app.wasi.config :refer $ AppConfig load-app-config
+          app.wasi.db :refer $ db-create-drop db-delete-drop db-find-user-by-username db-health db-insert-user db-list-drops db-update-drop timedrops-wasi-backend unid-error->api-error
+          app.wasi.domain :refer $ UserRecord drop->json normalize-username user->public-json validate-drop-text validate-password
+          calcit.web.auth :refer $ AuthPrincipal hash-password seal-session sign-jwt-hs256 verify-password verify-shared-secret
+          calcit.web.http :refer $ ApiError CookieSpec SameSite clear-cookie-header created-json error-response forbidden internal-error json-opt-int json-opt-str json-req-str json-response map-err->api-error not-found ok-json option-or-err or-bad-request or-not-found parse-strict-int read-json-body require-json-object set-cookie-header unauthorized with-header
+          calcit.web.router :refer $ CorsConfig Route WebContext authed-handler bearer-or-cookie-auth-middleware cors-middleware result-handler route-param security-headers-middleware serve-http wrap-routes
+          unionid.client :refer $ UnidBackend
+          unionid.protocol :refer $ UnidError
+    'app.wasi.web $ %{} 'FileEntry
+      :defs $ {}
+        '*store $ %{} 'CodeEntry
+          :code $ quote $ defref *store initial-store
+          :schema $ quote $ Ref AppStore
+        'bootstrap-session! $ %{} 'CodeEntry
+          :code $ quote $ defn bootstrap-session! ()
+            fn-type $ Fn (-> Unit) (:features :io :js-ffi :state)
+            load-health!
+            fetch-me! $ fn (res)
+              fn-type $ Fn
+                Result (Option AuthUser) String
+                -> Unit
+                :features :io :js-ffi :state
+              match res
+                (:err msg)
+                  do
+                    reset! *store $ -> @*store (assoc :bootstrapping? false)
+                      assoc :error-msg $ Some msg
+                    render-app!
+                (:ok user-opt)
+                  match user-opt
+                    (:none)
+                      do
+                        reset! *store $ -> @*store (assoc :bootstrapping? false) (assoc :user None)
+                        render-app!
+                    (:some user) (on-authenticated! user None)
+          :schema $ quote $ Fn (-> Unit) (:features :io :js-ffi :state)
+        'dispatch! $ %{} 'CodeEntry
+          :code $ quote $ defn dispatch! (op)
+            fn-type $ Fn WebOp (-> Unit) (:features :io :js-ffi :state)
+            match op
+              (:submit-auth) (handle-submit-auth!)
+              (:logout) (handle-logout!)
+              (:submit-drop) (handle-submit-drop!)
+              (:save-edit-drop) (handle-save-edit-drop!)
+              (:delete-drop id) (handle-delete-drop! id)
+              (:refresh-all) (load-user-data!)
+              _ $ do
+                reset! *store $ apply-draft-op @*store op
+                render-app!
+          :schema $ quote $ Fn WebOp (-> Unit) (:features :io :js-ffi :state)
+        'handle-delete-drop! $ %{} 'CodeEntry
+          :code $ quote $ defn handle-delete-drop! (id)
+            fn-type $ Fn Number (-> Unit) (:features :io :js-ffi :state)
+            reset! *store $ -> @*store (assoc :busy? true) (assoc :error-msg None) (assoc :notice-msg None)
+            render-app!
+            delete-drop! id $ fn (res)
+              fn-type $ Fn (Result Unit String) (-> Unit) (:features :io :js-ffi :state)
+              match res
+                (:err msg) (set-error! msg)
+                (:ok _)
+                  do
+                    reset! *store $ -> @*store (assoc :busy? false) (assoc :editing-drop-id None) (assoc :editing-text-draft |)
+                      assoc :notice-msg $ Some "|已删除记录"
+                    render-app!
+                    load-user-data!
+          :schema $ quote $ Fn Number (-> Unit) (:features :io :js-ffi :state)
+        'handle-logout! $ %{} 'CodeEntry
+          :code $ quote $ defn handle-logout! ()
+            fn-type $ Fn (-> Unit) (:features :io :js-ffi :state)
+            reset! *store $ assoc @*store :busy? true
+            render-app!
+            submit-logout! $ fn (res)
+              fn-type $ Fn (Result Unit String) (-> Unit) (:features :io :js-ffi :state)
+              match res
+                (:err msg) (set-error! msg)
+                (:ok _)
+                  do
+                    reset! *store $ -> initial-store (assoc :bootstrapping? false)
+                      assoc :health $ :health @*store
+                      assoc :notice-msg $ Some "|已安全退出登录"
+                    render-app!
+          :schema $ quote $ Fn (-> Unit) (:features :io :js-ffi :state)
+        'handle-save-edit-drop! $ %{} 'CodeEntry
+          :code $ quote $ defn handle-save-edit-drop! ()
+            fn-type $ Fn (-> Unit) (:features :io :js-ffi :state)
+            let
+                s @*store
+              match (:editing-drop-id s)
+                (:none) &unit
+                (:some id)
+                  do
+                    reset! *store $ -> s (assoc :busy? true) (assoc :error-msg None) (assoc :notice-msg None)
+                    render-app!
+                    update-drop! id (:editing-text-draft s)
+                      fn (res)
+                        fn-type $ Fn (Result DropRecord String) (-> Unit) (:features :io :js-ffi :state)
+                        match res
+                          (:err msg) (set-error! msg)
+                          (:ok _)
+                            do
+                              reset! *store $ -> @*store (assoc :busy? false) (assoc :editing-drop-id None) (assoc :editing-text-draft |)
+                                assoc :notice-msg $ Some "|已更新备注"
+                              render-app!
+                              load-user-data!
+          :schema $ quote $ Fn (-> Unit) (:features :io :js-ffi :state)
+        'handle-submit-auth! $ %{} 'CodeEntry
+          :code $ quote $ defn handle-submit-auth! ()
+            fn-type $ Fn (-> Unit) (:features :io :js-ffi :state)
+            let
+                s @*store
+              reset! *store $ -> s (assoc :busy? true) (assoc :error-msg None) (assoc :notice-msg None)
+              render-app!
+              submit-auth! (:auth-mode s) (:username-draft s) (:password-draft s) (:invite-code-draft s) (:nickname-draft s)
+                fn (res)
+                  fn-type $ Fn (Result AuthUser String) (-> Unit) (:features :io :js-ffi :state)
+                  match res
+                    (:err msg) (set-error! msg)
+                    (:ok user)
+                      on-authenticated! user $ Some "|欢迎回来"
+          :schema $ quote $ Fn (-> Unit) (:features :io :js-ffi :state)
+        'handle-submit-drop! $ %{} 'CodeEntry
+          :code $ quote $ defn handle-submit-drop! ()
+            fn-type $ Fn (-> Unit) (:features :io :js-ffi :state)
+            let
+                s @*store
+              reset! *store $ -> s (assoc :busy? true) (assoc :error-msg None) (assoc :notice-msg None)
+              render-app!
+              create-drop! (:note-draft s)
+                fn (res)
+                  fn-type $ Fn (Result DropRecord String) (-> Unit) (:features :io :js-ffi :state)
+                  match res
+                    (:err msg) (set-error! msg)
+                    (:ok _)
+                      do
+                        reset! *store $ -> @*store (assoc :busy? false) (assoc :note-draft |)
+                          assoc :notice-msg $ Some "|已记录此刻"
+                        render-app!
+                        load-user-data!
+          :schema $ quote $ Fn (-> Unit) (:features :io :js-ffi :state)
+        'load-health! $ %{} 'CodeEntry
+          :code $ quote $ defn load-health! ()
+            fn-type $ Fn (-> Unit) (:features :io :js-ffi :state)
+            fetch-health! $ fn (res)
+              fn-type $ Fn (Result HealthInfo String) (-> Unit) (:features :io :js-ffi :state)
+              match res
+                (:err _) &unit
+                (:ok h)
+                  do
+                    reset! *store $ assoc @*store :health $ Some h
+                    render-app!
+          :schema $ quote $ Fn (-> Unit) (:features :io :js-ffi :state)
+        'load-user-data! $ %{} 'CodeEntry
+          :code $ quote $ defn load-user-data! ()
+            fn-type $ Fn (-> Unit) (:features :io :js-ffi :state)
+            fetch-drops! $ fn (res)
+              fn-type $ Fn
+                Result (List DropRecord) String
+                -> Unit
+                :features :io :js-ffi :state
+              match res
+                (:err msg) (set-error! msg)
+                (:ok drops)
+                  do
+                    reset! *store $ -> @*store (assoc :drops drops) (assoc :busy? false)
+                    render-app!
+          :schema $ quote $ Fn (-> Unit) (:features :io :js-ffi :state)
+        'main! $ %{} 'CodeEntry
+          :code $ quote $ defn main! ()
+            fn-type $ Fn (-> Unit) (:features :io :js-ffi :state)
+            render-app!
+            bootstrap-session!
+          :schema $ quote $ Fn (-> Unit) (:features :io :js-ffi :state)
+        'mount-target $ %{} 'CodeEntry
+          :code $ quote $ defn mount-target ()
+            fn-type $ Fn (-> DomElement) (:features :js-ffi)
+            .unwrap $ query-selector |#app
+          :schema $ quote $ Fn (-> DomElement) (:features :js-ffi)
+        'on-authenticated! $ %{} 'CodeEntry
+          :code $ quote $ defn on-authenticated! (user notice)
+            fn-type $ Fn AuthUser (Option String) (-> Unit) (:features :io :js-ffi :state)
+            reset! *store $ -> @*store (assoc :bootstrapping? false) (assoc :busy? false)
+              assoc :user $ Some user
+              assoc :password-draft |
+              assoc :invite-code-draft |
+              assoc :error-msg None
+              assoc :notice-msg notice
+            render-app!
+            load-user-data!
+          :schema $ quote $ Fn AuthUser (Option String) (-> Unit) (:features :io :js-ffi :state)
+        'reload! $ %{} 'CodeEntry
+          :code $ quote $ defn reload! ()
+            fn-type $ Fn (-> Unit) (:features :io :js-ffi :state)
+            clear-cache!
+            render-app!
+          :schema $ quote $ Fn (-> Unit) (:features :io :js-ffi :state)
+        'render-app! $ %{} 'CodeEntry
+          :code $ quote $ defn render-app! ()
+            fn-type $ Fn (-> Unit) (:features :io :js-ffi :state)
+            render-with! (mount-target)
+              fn () $ comp-app @*store
+              , dispatch!
+          :schema $ quote $ Fn (-> Unit) (:features :io :js-ffi :state)
+        'set-error! $ %{} 'CodeEntry
+          :code $ quote $ defn set-error! (msg)
+            fn-type $ Fn String (-> Unit) (:features :io :js-ffi :state)
+            reset! *store $ -> @*store (assoc :busy? false)
+              assoc :error-msg $ Some msg
+              assoc :notice-msg None
+            render-app!
+          :schema $ quote $ Fn String (-> Unit) (:features :io :js-ffi :state)
+      :ns $ %{} 'NsEntry $ :code
+        quote $ ns app.wasi.web $ :require
+          app.wasi.domain :refer $ AuthUser DropRecord HealthInfo
+          app.wasi.web-api :refer $ create-drop! delete-drop! fetch-drops! fetch-health! fetch-me! submit-auth! submit-logout! update-drop!
+          app.wasi.web-types :refer $ AppStore WebOp apply-draft-op initial-store
+          app.wasi.web-ui :refer $ comp-app
+          respo.core :refer $ clear-cache! render-with!
+          respo.dom :refer $ DomElement
+          respo.ffi.browser :refer $ query-selector
+    'app.wasi.web-api $ %{} 'FileEntry
+      :defs $ {}
+        'create-drop! $ %{} 'CodeEntry
+          :code $ quote $ defn create-drop! (text on-done!)
+            fn-type $ Fn String
+              Fn (Result DropRecord String) (-> Unit) (:features :io :js-ffi :state)
+              -> Unit
+              :features :io :js-ffi :state
+            let
+                payload $ JsonValue :object $ {}
+                  |text $ JsonValue :string text
+              ajax/post-json! |/api/drops payload $ fn (res)
+                fn-type $ Fn (Result JsonValue ajax/AjaxError) (-> Unit) (:features :io :js-ffi :state)
+                on-done! $ match res
+                  (:err err)
+                    Result :err $ :message err
+                  (:ok doc)
+                    let?
+                        obj $ expect-json-object doc
+                      match (.get obj |drop)
+                        (:none) (Result :err "|missing drop in response")
+                        (:some d-doc) (json->drop d-doc)
+          :schema $ quote $ Fn String
+            Fn (Result DropRecord String) (-> Unit) (:features :io :js-ffi :state)
+            -> Unit
+            :features :io :js-ffi :state
+        'delete-drop! $ %{} 'CodeEntry
+          :code $ quote $ defn delete-drop! (id on-done!)
+            fn-type $ Fn Number
+              Fn (Result Unit String) (-> Unit) (:features :io :js-ffi :state)
+              -> Unit
+              :features :io :js-ffi :state
+            ajax/delete-json! (str |/api/drops/ id)
+              fn (res)
+                fn-type $ Fn (Result JsonValue ajax/AjaxError) (-> Unit) (:features :io :js-ffi :state)
+                on-done! $ match res
+                  (:err err)
+                    Result :err $ :message err
+                  (:ok _) (Result :ok &unit)
           :schema $ quote $ Fn Number
-            -> $ List rt/OutboundFrame
-            :features :state
-      :ns $ %{} 'NsEntry
-        :doc "|WASI Component boundary server adapter for Timedrops backed by cumulo-reel.core, recollect.edn-diff, and wss.realtime"
-        :code $ quote $ ns app.wasi-server
-          :require (app.wasi-model :as model) (cumulo-reel.core :as reel) (recollect.edn-diff :as edn-diff) (wss.realtime :as rt)
+            Fn (Result Unit String) (-> Unit) (:features :io :js-ffi :state)
+            -> Unit
+            :features :io :js-ffi :state
+        'fetch-drops! $ %{} 'CodeEntry
+          :code $ quote $ defn fetch-drops! (on-done!)
+            fn-type $ Fn
+              Fn
+                Result (List DropRecord) String
+                -> Unit
+                :features :io :js-ffi :state
+              -> Unit
+              :features :io :js-ffi :state
+            ajax/get-json! |/api/drops $ fn (res)
+              fn-type $ Fn (Result JsonValue ajax/AjaxError) (-> Unit) (:features :io :js-ffi :state)
+              on-done! $ match res
+                (:err err)
+                  Result :err $ :message err
+                (:ok doc)
+                  let?
+                      obj $ expect-json-object doc
+                      arr $ json-req-array obj |drops
+                    json->drops-loop arr 0 (.len arr) ([])
+          :schema $ quote $ Fn
+            Fn
+              Result (List DropRecord) String
+              -> Unit
+              :features :io :js-ffi :state
+            -> Unit
+            :features :io :js-ffi :state
+        'fetch-health! $ %{} 'CodeEntry
+          :code $ quote $ defn fetch-health! (on-done!)
+            fn-type $ Fn
+              Fn (Result HealthInfo String) (-> Unit) (:features :io :js-ffi :state)
+              -> Unit
+              :features :io :js-ffi :state
+            ajax/get-json! |/health $ fn (res)
+              fn-type $ Fn (Result JsonValue ajax/AjaxError) (-> Unit) (:features :io :js-ffi :state)
+              on-done! $ match res
+                (:err err)
+                  Result :err $ :message err
+                (:ok doc) (json->health-info doc)
+          :schema $ quote $ Fn
+            Fn (Result HealthInfo String) (-> Unit) (:features :io :js-ffi :state)
+            -> Unit
+            :features :io :js-ffi :state
+        'fetch-me! $ %{} 'CodeEntry
+          :code $ quote $ defn fetch-me! (on-done!)
+            fn-type $ Fn
+              Fn
+                Result (Option AuthUser) String
+                -> Unit
+                :features :io :js-ffi :state
+              -> Unit
+              :features :io :js-ffi :state
+            ajax/get-json! |/api/auth/me $ fn (res)
+              fn-type $ Fn (Result JsonValue ajax/AjaxError) (-> Unit) (:features :io :js-ffi :state)
+              on-done! $ match res
+                (:err err)
+                  if
+                    = (:status err) 401
+                    Result :ok None
+                    Result :err $ :message err
+                (:ok doc)
+                  let?
+                      obj $ expect-json-object doc
+                    match (.get obj |user)
+                      (:none) (Result :err "|missing user in /api/auth/me")
+                      (:some u-doc)
+                        let?
+                            u $ json->auth-user u-doc
+                          Result :ok $ Some u
+          :schema $ quote $ Fn
+            Fn
+              Result (Option AuthUser) String
+              -> Unit
+              :features :io :js-ffi :state
+            -> Unit
+            :features :io :js-ffi :state
+        'submit-auth! $ %{} 'CodeEntry
+          :code $ quote $ defn submit-auth! (mode username password invite-code nickname on-done!)
+            fn-type $ Fn AuthMode String String String String
+              Fn (Result AuthUser String) (-> Unit) (:features :io :js-ffi :state)
+              -> Unit
+              :features :io :js-ffi :state
+            let
+                url $ match mode
+                  (:login) |/api/auth/login
+                  (:register) |/api/auth/register
+                payload $ match mode
+                  (:login)
+                    JsonValue :object $ {}
+                      |username $ JsonValue :string username
+                      |password $ JsonValue :string password
+                  (:register)
+                    JsonValue :object $ {}
+                      |username $ JsonValue :string username
+                      |password $ JsonValue :string password
+                      |invite_code $ JsonValue :string invite-code
+                      |nickname $ JsonValue :string nickname
+              ajax/post-json! url payload $ fn (res)
+                fn-type $ Fn (Result JsonValue ajax/AjaxError) (-> Unit) (:features :io :js-ffi :state)
+                on-done! $ match res
+                  (:err err)
+                    Result :err $ :message err
+                  (:ok doc)
+                    let?
+                        obj $ expect-json-object doc
+                      match (.get obj |user)
+                        (:none) (Result :err "|missing user in auth response")
+                        (:some u-doc) (json->auth-user u-doc)
+          :schema $ quote $ Fn AuthMode String String String String
+            Fn (Result AuthUser String) (-> Unit) (:features :io :js-ffi :state)
+            -> Unit
+            :features :io :js-ffi :state
+        'submit-logout! $ %{} 'CodeEntry
+          :code $ quote $ defn submit-logout! (on-done!)
+            fn-type $ Fn
+              Fn (Result Unit String) (-> Unit) (:features :io :js-ffi :state)
+              -> Unit
+              :features :io :js-ffi :state
+            ajax/post-json! |/api/auth/logout
+              JsonValue :object $ {}
+              fn (res)
+                fn-type $ Fn (Result JsonValue ajax/AjaxError) (-> Unit) (:features :io :js-ffi :state)
+                on-done! $ match res
+                  (:err err)
+                    Result :err $ :message err
+                  (:ok _) (Result :ok &unit)
+          :schema $ quote $ Fn
+            Fn (Result Unit String) (-> Unit) (:features :io :js-ffi :state)
+            -> Unit
+            :features :io :js-ffi :state
+        'update-drop! $ %{} 'CodeEntry
+          :code $ quote $ defn update-drop! (id text on-done!)
+            fn-type $ Fn Number String
+              Fn (Result DropRecord String) (-> Unit) (:features :io :js-ffi :state)
+              -> Unit
+              :features :io :js-ffi :state
+            let
+                payload $ JsonValue :object $ {}
+                  |text $ JsonValue :string text
+              ajax/put-json! (str |/api/drops/ id) payload $ fn (res)
+                fn-type $ Fn (Result JsonValue ajax/AjaxError) (-> Unit) (:features :io :js-ffi :state)
+                on-done! $ match res
+                  (:err err)
+                    Result :err $ :message err
+                  (:ok doc)
+                    let?
+                        obj $ expect-json-object doc
+                      match (.get obj |drop)
+                        (:none) (Result :err "|missing drop in response")
+                        (:some d-doc) (json->drop d-doc)
+          :schema $ quote $ Fn Number String
+            Fn (Result DropRecord String) (-> Unit) (:features :io :js-ffi :state)
+            -> Unit
+            :features :io :js-ffi :state
+      :ns $ %{} 'NsEntry $ :code
+        quote $ ns app.wasi.web-api $ :require (js-ffi.ajax :as ajax)
+          app.wasi.domain :refer $ AuthUser DropRecord HealthInfo expect-json-object json->auth-user json->drop json->drops-loop json->health-info json-req-array
+          app.wasi.web-types :refer $ AuthMode
+    'app.wasi.web-types $ %{} 'FileEntry
+      :defs $ {}
+        'AppStore $ %{} 'CodeEntry
+          :code $ quote $ defstruct AppStore (:bootstrapping? Bool) (:busy? Bool)
+            :user $ Option AuthUser
+            :health $ Option HealthInfo
+            :auth-mode AuthMode
+            :username-draft String
+            :password-draft String
+            :invite-code-draft String
+            :nickname-draft String
+            :active-tab TabKind
+            :drops $ List DropRecord
+            :note-draft String
+            :editing-drop-id $ Option Number
+            :editing-text-draft String
+            :error-msg $ Option String
+            :notice-msg $ Option String
+          :schema $ quote StructDef
+        'AuthMode $ %{} 'CodeEntry
+          :code $ quote $ defenum AuthMode (:login) (:register)
+          :schema $ quote EnumDef
+        'TabKind $ %{} 'CodeEntry
+          :code $ quote $ defenum TabKind (:drops) (:account)
+          :schema $ quote EnumDef
+        'WebOp $ %{} 'CodeEntry
+          :code $ quote $ defenum WebOp (:set-auth-mode AuthMode) (:set-username String) (:set-password String) (:set-invite-code String) (:set-nickname String) (:submit-auth) (:logout) (:set-tab TabKind) (:set-note-draft String) (:submit-drop) (:start-edit-drop DropRecord) (:set-editing-text String) (:cancel-edit-drop) (:save-edit-drop) (:delete-drop Number) (:refresh-all) (:clear-banners)
+          :schema $ quote EnumDef
+        'apply-draft-op $ %{} 'CodeEntry
+          :code $ quote $ defn apply-draft-op (store op)
+            fn-type $ Fn AppStore WebOp $ -> AppStore
+            match op
+              (:set-auth-mode mode)
+                -> store (assoc :auth-mode mode) (assoc :error-msg None) (assoc :notice-msg None)
+              (:set-username v) (assoc store :username-draft v)
+              (:set-password v) (assoc store :password-draft v)
+              (:set-invite-code v) (assoc store :invite-code-draft v)
+              (:set-nickname v) (assoc store :nickname-draft v)
+              (:set-tab tab)
+                -> store (assoc :active-tab tab) (assoc :error-msg None)
+              (:set-note-draft v) (assoc store :note-draft v)
+              (:start-edit-drop d)
+                -> store
+                  assoc :editing-drop-id $ Some $ :id d
+                  assoc :editing-text-draft $ :text d
+                  assoc :error-msg None
+              (:set-editing-text v) (assoc store :editing-text-draft v)
+              (:cancel-edit-drop)
+                -> store (assoc :editing-drop-id None) (assoc :editing-text-draft |)
+              (:clear-banners)
+                -> store (assoc :error-msg None) (assoc :notice-msg None)
+              _ store
+          :schema $ quote $ Fn AppStore WebOp (-> AppStore)
+        'initial-store $ %{} 'CodeEntry
+          :code $ quote $ def initial-store
+            AppStore :bootstrapping? true :busy? false :user None :health None :auth-mode (AuthMode :login) :username-draft | :password-draft | :invite-code-draft | :nickname-draft | :active-tab (TabKind :drops) :drops ([]) :note-draft | :editing-drop-id None :editing-text-draft | :error-msg None :notice-msg None
+          :schema $ quote AppStore
+      :ns $ %{} 'NsEntry $ :code
+        quote $ ns app.wasi.web-types $ :require
+          app.wasi.domain :refer $ AuthUser DropRecord HealthInfo
+    'app.wasi.web-ui $ %{} 'FileEntry
+      :defs $ {}
+        'build-drop-cards-loop $ %{} 'CodeEntry
+          :code $ quote $ defn build-drop-cards-loop (store drops idx n acc)
+            fn-type $ Fn AppStore (List DropRecord) Number Number (List ChildPair)
+              -> $ List ChildPair
+            if (>= idx n) acc $ match (.get drops idx)
+              (:none) acc
+              (:some d)
+                let
+                    prev-ms-opt $ match
+                      .get drops $ + idx 1
+                      (:none) None
+                      (:some prev-d)
+                        Some $ :dropped-at-ms prev-d
+                    editing? $ match (:editing-drop-id store)
+                      (:none) false
+                      (:some eid)
+                        = eid $ :id d
+                    card $ comp-drop-card store d prev-ms-opt editing?
+                  recur store drops (+ idx 1) n $ .append acc $ keyed-element
+                    str |drop- $ :id d
+                    , card
+          :schema $ quote $ Fn AppStore (List DropRecord) Number Number (List ChildPair)
+            -> $ List ChildPair
+        'comp-account-tab $ %{} 'CodeEntry
+          :code $ quote $ defn comp-account-tab (store user)
+            fn-type $ Fn AppStore AuthUser $ -> Element
+            let
+                health-label $ match (:health store)
+                  (:none) "|检查中..."
+                  (:some h)
+                    if
+                      and (:ok h) (:db-ok h)
+                      , "|在线 · Unionid 正常" "|状态异常"
+              div
+                {} $ :class-name |card
+                div $ {} (:class-name |card-title) (:inner-text "|账号与服务")
+                div
+                  {} $ :class-name |field
+                  span $ {} (:class-name |card-sub) (:inner-text "|用户名")
+                  span $ {}
+                    :inner-text $ :username user
+                    :style $ {} (:font-weight |700) (:font-size |16px)
+                div
+                  {} $ :class-name |field
+                  span $ {} (:class-name |card-sub) (:inner-text "|昵称")
+                  span $ {}
+                    :inner-text $ :nickname user
+                    :style $ {} (:font-weight |600) (:font-size |15px)
+                div
+                  {} $ :class-name |field
+                  span $ {} (:class-name |card-sub) (:inner-text "|服务状态")
+                  span $ {} (:inner-text health-label)
+                    :style $ {} (:font-weight |600) (:font-size |14px)
+                div
+                  {} $ :class-name |row-wrap
+                  button $ {} (:class-name |btn)
+                    :disabled $ :busy? store
+                    :inner-text "|刷新数据"
+                    :on-click $ on-op $ WebOp :refresh-all
+                  button $ {} (:class-name "|btn btn-danger")
+                    :disabled $ :busy? store
+                    :inner-text "|退出登录"
+                    :on-click $ on-op $ WebOp :logout
+          :schema $ quote $ Fn AppStore AuthUser (-> Element)
+        'comp-app $ %{} 'CodeEntry
+          :code $ quote $ defcomp comp-app (store)
+            div
+              {} $ :class-name |app-shell
+              comp-topbar store
+              comp-banners store
+              if (:bootstrapping? store)
+                div $ {} (:class-name "|card empty-state") (:inner-text "|正在恢复会话...")
+                match (:user store)
+                  (:none) (comp-auth-panel store)
+                  (:some user)
+                    div
+                      {} $ :style $ {} (:display |flex) (:flex-direction |column) (:gap |14px)
+                      match (:active-tab store)
+                        (:drops) (comp-drops-tab store)
+                        (:account) (comp-account-tab store user)
+                      comp-mobile-tabbar store
+          :schema $ quote $ Fn AppStore (-> Component) (:features :js-ffi)
+        'comp-auth-panel $ %{} 'CodeEntry
+          :code $ quote $ defn comp-auth-panel (store)
+            fn-type $ Fn AppStore $ -> Element
+            let
+                is-reg? $ match (:auth-mode store)
+                  (:register) true
+                  (:login) false
+              div
+                {} $ :class-name |auth-wrap
+                div
+                  {} $ :class-name |card
+                  div
+                    {} $ :class-name |auth-hero
+                    span $ {} $ :class-name |auth-logo
+                    div $ {} (:class-name |card-title) (:inner-text |Timedrops)
+                    div $ {} (:class-name |card-sub) (:inner-text "|一键记录此刻，清晰回看每段间隔")
+                  div
+                    {} $ :class-name |segmented
+                    button $ {}
+                      :class-name $ if is-reg? |seg-btn "|seg-btn seg-btn-active"
+                      :inner-text "|登录"
+                      :on-click $ on-op $ WebOp :set-auth-mode (AuthMode :login)
+                    button $ {}
+                      :class-name $ if is-reg? "|seg-btn seg-btn-active" |seg-btn
+                      :inner-text "|邀请码注册"
+                      :on-click $ on-op $ WebOp :set-auth-mode (AuthMode :register)
+                  div
+                    {} $ :class-name |field
+                    span $ {} (:class-name |field-label) (:inner-text "|用户名")
+                    input $ {} (:class-name |input) (:placeholder "|2~32位字符，不含空格")
+                      :value $ :username-draft store
+                      :on-input $ fn (e d!)
+                        fn-type $ Fn RespoEvent
+                          Fn WebOp (-> Unit) (:features :io :state)
+                          -> Unit
+                          :features :io :js-ffi :state
+                        d! $ WebOp :set-username $ read-event-value e
+                  div
+                    {} $ :class-name |field
+                    span $ {} (:class-name |field-label) (:inner-text "|密码")
+                    input $ {} (:class-name |input) (:type |password) (:placeholder "|至少 8 位密码")
+                      :value $ :password-draft store
+                      :on-input $ fn (e d!)
+                        fn-type $ Fn RespoEvent
+                          Fn WebOp (-> Unit) (:features :io :state)
+                          -> Unit
+                          :features :io :js-ffi :state
+                        d! $ WebOp :set-password $ read-event-value e
+                  if is-reg?
+                    div
+                      {} $ :style $ {} (:display |flex) (:flex-direction |column) (:gap |12px)
+                      div
+                        {} $ :class-name |field
+                        span $ {} (:class-name |field-label) (:inner-text "|邀请码")
+                        input $ {} (:class-name |input) (:placeholder "|请输入邀请码")
+                          :value $ :invite-code-draft store
+                          :on-input $ fn (e d!)
+                            fn-type $ Fn RespoEvent
+                              Fn WebOp (-> Unit) (:features :io :state)
+                              -> Unit
+                              :features :io :js-ffi :state
+                            d! $ WebOp :set-invite-code $ read-event-value e
+                      div
+                        {} $ :class-name |field
+                        span $ {} (:class-name |field-label) (:inner-text "|昵称（可选）")
+                        input $ {} (:class-name |input) (:placeholder "|展示昵称，默认同用户名")
+                          :value $ :nickname-draft store
+                          :on-input $ fn (e d!)
+                            fn-type $ Fn RespoEvent
+                              Fn WebOp (-> Unit) (:features :io :state)
+                              -> Unit
+                              :features :io :js-ffi :state
+                            d! $ WebOp :set-nickname $ read-event-value e
+                    span $ {}
+                  button $ {} (:class-name "|btn btn-primary")
+                    :disabled $ :busy? store
+                    :inner-text $ if (:busy? store) "|处理中..." $ if is-reg? "|创建账号" "|登录"
+                    :on-click $ on-op $ WebOp :submit-auth
+          :schema $ quote $ Fn AppStore (-> Element)
+        'comp-banners $ %{} 'CodeEntry
+          :code $ quote $ defn comp-banners (store)
+            fn-type $ Fn AppStore $ -> Element
+            match (:error-msg store)
+              (:some msg)
+                div
+                  {} $ :class-name "|banner banner-err"
+                  span $ {} $ :inner-text msg
+                  button $ {} (:class-name "|btn btn-sm") (:inner-text "|关闭")
+                    :on-click $ on-op $ WebOp :clear-banners
+              (:none)
+                match (:notice-msg store)
+                  (:some msg)
+                    div
+                      {} $ :class-name "|banner banner-ok"
+                      span $ {} $ :inner-text msg
+                      button $ {} (:class-name "|btn btn-sm") (:inner-text "|关闭")
+                        :on-click $ on-op $ WebOp :clear-banners
+                  (:none)
+                    span $ {}
+          :schema $ quote $ Fn AppStore (-> Element)
+        'comp-drop-card $ %{} 'CodeEntry
+          :code $ quote $ defn comp-drop-card (store d prev-ms-opt editing?)
+            fn-type $ Fn AppStore DropRecord (Option Number) Bool $ -> Element
+            let
+                gap-badge $ match prev-ms-opt
+                  (:none)
+                    span $ {} (:class-name |drop-gap) (:inner-text "|起点")
+                  (:some prev-ms)
+                    span $ {} (:class-name |drop-gap)
+                      :inner-text $ str "|间隔 " $ format-duration-ms
+                        - (:dropped-at-ms d) prev-ms
+              div
+                {} $ :class-name |drop-card
+                div
+                  {} $ :class-name |row-between
+                  div
+                    {} $ :class-name |row-wrap
+                    span $ {} (:class-name |drop-time)
+                      :inner-text $ format-time-ms $ :dropped-at-ms d
+                    , gap-badge
+                  div
+                    {} $ :class-name |row-wrap
+                    if editing?
+                      span $ {}
+                      button $ {} (:class-name "|btn btn-sm")
+                        :disabled $ :busy? store
+                        :inner-text "|编辑"
+                        :on-click $ on-op $ WebOp :start-edit-drop d
+                    button $ {} (:class-name "|btn btn-sm btn-danger")
+                      :disabled $ :busy? store
+                      :inner-text "|删除"
+                      :on-click $ on-op $ WebOp :delete-drop (:id d)
+                if editing?
+                  div
+                    {} $ :style $ {} (:display |flex) (:flex-direction |column) (:gap |10px)
+                    input $ {} (:class-name |input) (:placeholder "|修改备注内容...")
+                      :value $ :editing-text-draft store
+                      :on-input $ fn (e d!)
+                        fn-type $ Fn RespoEvent
+                          Fn WebOp (-> Unit) (:features :io :state)
+                          -> Unit
+                          :features :io :js-ffi :state
+                        d! $ WebOp :set-editing-text $ read-event-value e
+                    div
+                      {} $ :class-name |row-wrap
+                      button $ {} (:class-name "|btn btn-sm btn-primary")
+                        :disabled $ :busy? store
+                        :inner-text "|保存"
+                        :on-click $ on-op $ WebOp :save-edit-drop
+                      button $ {} (:class-name "|btn btn-sm")
+                        :disabled $ :busy? store
+                        :inner-text "|取消"
+                        :on-click $ on-op $ WebOp :cancel-edit-drop
+                  if
+                    .empty? $ :text d
+                    div $ {} (:class-name |drop-text-empty) (:inner-text "|（无备注，仅记录时间点）")
+                    div $ {} (:class-name |drop-text)
+                      :inner-text $ :text d
+          :schema $ quote $ Fn AppStore DropRecord (Option Number) Bool (-> Element)
+        'comp-drops-tab $ %{} 'CodeEntry
+          :code $ quote $ defn comp-drops-tab (store)
+            fn-type $ Fn AppStore $ -> Element
+            let
+                drops $ :drops store
+                total-count $ .len drops
+                today-count $ count-today-drops drops
+                cards $ build-drop-cards-loop store drops 0 total-count $ []
+              div
+                {} $ :class-name |split-desktop
+                div
+                  {} $ :style $ {} (:display |flex) (:flex-direction |column) (:gap |16px)
+                  div
+                    {} $ :class-name |card
+                    div $ {} (:class-name |card-title) (:inner-text "|记录此刻")
+                    div $ {} (:class-name |card-sub) (:inner-text "|点一下立即落下时间点滴，可顺手写一句备注")
+                    div
+                      {} $ :class-name |field
+                      textarea $ {} (:class-name |drop-textarea) (:placeholder "|此刻在做什么、刚完成什么？（可选）")
+                        :value $ :note-draft store
+                        :on-input $ fn (e d!)
+                          fn-type $ Fn RespoEvent
+                            Fn WebOp (-> Unit) (:features :io :state)
+                            -> Unit
+                            :features :io :js-ffi :state
+                          d! $ WebOp :set-note-draft $ read-event-value e
+                    button $ {} (:class-name "|btn btn-primary btn-drop-now")
+                      :disabled $ :busy? store
+                      :inner-text $ if (:busy? store) "|记录中..." "|Drop now · 记录此刻"
+                      :on-click $ on-op $ WebOp :submit-drop
+                  div
+                    {} $ :class-name |card
+                    div $ {} (:class-name |card-title) (:inner-text "|统计")
+                    div
+                      {} $ :class-name |kpi-row
+                      div
+                        {} $ :class-name |kpi-card
+                        span $ {} (:class-name |kpi-label) (:inner-text "|今日记录")
+                        span $ {} (:class-name |kpi-value)
+                          :inner-text $ str today-count
+                      div
+                        {} $ :class-name |kpi-card
+                        span $ {} (:class-name |kpi-label) (:inner-text "|累计记录")
+                        span $ {} (:class-name |kpi-value)
+                          :inner-text $ str total-count
+                div
+                  {} $ :class-name |card
+                  div
+                    {} $ :class-name |row-between
+                    div $ {} (:class-name |card-title) (:inner-text "|时间线")
+                    button $ {} (:class-name "|btn btn-sm")
+                      :disabled $ :busy? store
+                      :inner-text "|刷新"
+                      :on-click $ on-op $ WebOp :refresh-all
+                  if (= total-count 0)
+                    div $ {} (:class-name |empty-state) (:inner-text "|还没有时间点滴，点击左侧「记录此刻」落下一滴吧。")
+                    keyed->
+                      div $ {} $ :class-name |drop-list
+                      , cards
+          :schema $ quote $ Fn AppStore (-> Element)
+        'comp-mobile-tabbar $ %{} 'CodeEntry
+          :code $ quote $ defn comp-mobile-tabbar (store)
+            fn-type $ Fn AppStore $ -> Element
+            let
+                active $ :active-tab store
+                drops? $ tab-eq? active $ TabKind :drops
+                account? $ tab-eq? active $ TabKind :account
+              div
+                {} $ :class-name |mobile-tabbar
+                button
+                  {}
+                    :class-name $ if drops? "|tab-btn tab-btn-active" |tab-btn
+                    :on-click $ on-op $ WebOp :set-tab (TabKind :drops)
+                  span $ {} (:class-name |tab-indicator) (:inner-text "|⏱")
+                  span $ {} $ :inner-text "|记录"
+                button
+                  {}
+                    :class-name $ if account? "|tab-btn tab-btn-active" |tab-btn
+                    :on-click $ on-op $ WebOp :set-tab (TabKind :account)
+                  span $ {} (:class-name |tab-indicator) (:inner-text "|☺")
+                  span $ {} $ :inner-text "|账号"
+          :schema $ quote $ Fn AppStore (-> Element)
+        'comp-topbar $ %{} 'CodeEntry
+          :code $ quote $ defn comp-topbar (store)
+            fn-type $ Fn AppStore $ -> Element
+            let
+                active $ :active-tab store
+                drops? $ tab-eq? active $ TabKind :drops
+                account? $ tab-eq? active $ TabKind :account
+              div
+                {} $ :class-name |topbar
+                div
+                  {} $ :class-name |brand
+                  span $ {} $ :class-name |brand-logo
+                  div ({})
+                    div $ {} (:class-name |brand-title) (:inner-text |Timedrops)
+                    div $ {} (:class-name |brand-sub) (:inner-text "|此刻时间点滴")
+                match (:user store)
+                  (:none)
+                    span $ {}
+                  (:some user)
+                    div
+                      {} $ :class-name |desktop-nav
+                      button $ {}
+                        :class-name $ if drops? "|nav-btn nav-btn-active" |nav-btn
+                        :inner-text "|记录"
+                        :on-click $ on-op $ WebOp :set-tab (TabKind :drops)
+                      button $ {}
+                        :class-name $ if account? "|nav-btn nav-btn-active" |nav-btn
+                        :inner-text $ :nickname user
+                        :on-click $ on-op $ WebOp :set-tab (TabKind :account)
+          :schema $ quote $ Fn AppStore (-> Element)
+        'count-day-loop $ %{} 'CodeEntry
+          :code $ quote $ defn count-day-loop (drops idx n target-day acc)
+            fn-type $ Fn (List DropRecord) Number Number Number Number $ -> Number
+            if (>= idx n) acc $ match (.get drops idx)
+              (:none) acc
+              (:some d)
+                let
+                    next-acc $ if
+                      =
+                        day-index-cst $ :dropped-at-ms d
+                        , target-day
+                      + acc 1
+                      , acc
+                  recur drops (+ idx 1) n target-day next-acc
+          :schema $ quote $ Fn (List DropRecord) Number Number Number Number (-> Number)
+        'count-today-drops $ %{} 'CodeEntry
+          :code $ quote $ defn count-today-drops (drops)
+            fn-type $ Fn (List DropRecord) (-> Number)
+            match (.first drops)
+              (:none) 0
+              (:some latest)
+                let
+                    latest-day $ day-index-cst $ :dropped-at-ms latest
+                  count-day-loop drops 0 (.len drops) latest-day 0
+          :schema $ quote $ Fn (List DropRecord) (-> Number)
+        'day-index-cst $ %{} 'CodeEntry
+          :code $ quote $ defn day-index-cst (ms)
+            fn-type $ Fn Number $ -> Number
+            floor $ /
+              + ms $ * 8 3600000
+              , 86400000
+          :schema $ quote $ Fn Number (-> Number)
+        'format-duration-ms $ %{} 'CodeEntry
+          :code $ quote $ defn format-duration-ms (diff-ms)
+            fn-type $ Fn Number $ -> String
+            let
+                safe-ms $ if (< diff-ms 0) 0 diff-ms
+                total-sec $ floor $ / safe-ms 1000
+                days $ floor $ / total-sec 86400
+                rem-day $ - total-sec $ * days 86400
+                hrs $ floor $ / rem-day 3600
+                rem-hr $ - rem-day $ * hrs 3600
+                mins $ floor $ / rem-hr 60
+                secs $ - rem-hr $ * mins 60
+              cond
+                  > days 0
+                  str days "|天" hrs "|小时"
+                (> hrs 0) (str hrs "|小时" mins "|分")
+                (> mins 0) (str mins "|分" secs "|秒")
+                true $ str secs "|秒"
+          :schema $ quote $ Fn Number (-> String)
+        'format-time-ms $ %{} 'CodeEntry
+          :code $ quote $ defn format-time-ms (ms)
+            fn-type $ Fn Number $ -> String
+            let
+                total-sec $ floor $ /
+                  + ms $ * 8 3600000
+                  , 1000
+                days-since-epoch $ floor $ / total-sec 86400
+                sec-of-day $ - total-sec $ * days-since-epoch 86400
+                hh $ floor $ / sec-of-day 3600
+                rem-hr $ - sec-of-day $ * hh 3600
+                mm $ floor $ / rem-hr 60
+                ss $ - rem-hr $ * mm 60
+                z $ + days-since-epoch 719468
+                era $ floor $ /
+                  if (>= z 0) z $ - z 146096
+                  , 146097
+                doe $ - z $ * era 146097
+                yoe $ floor $ /
+                  -
+                    +
+                      - doe $ floor $ / doe 1460
+                      floor $ / doe 36524
+                    floor $ / doe 146096
+                  , 365
+                y $ + yoe $ * era 400
+                doy $ - doe $ -
+                  + (* 365 yoe)
+                    floor $ / yoe 4
+                  floor $ / yoe 100
+                mp $ floor $ /
+                  + (* 5 doy) 2
+                  , 153
+                d $ +
+                  - doy $ floor $ /
+                    + (* 153 mp) 2
+                    , 5
+                  , 1
+                mo $ if (< mp 10) (+ mp 3) (- mp 9)
+                yr $ if (<= mo 2) (+ y 1) y
+              str yr |- (pad2 mo) |- (pad2 d) "| " (pad2 hh) |: (pad2 mm) |: $ pad2 ss
+          :schema $ quote $ Fn Number (-> String)
+        'on-op $ %{} 'CodeEntry
+          :code $ quote $ defn on-op (op)
+            fn-type $ Fn WebOp $ ->
+              Fn RespoEvent
+                Fn WebOp (-> Unit) (:features :io :state)
+                -> Unit
+                :features :io :state
+            fn (_e d!)
+              fn-type $ Fn RespoEvent
+                Fn WebOp (-> Unit) (:features :io :state)
+                -> Unit
+                :features :io :state
+              d! op
+          :schema $ quote $ Fn WebOp
+            -> $ Fn RespoEvent
+              Fn WebOp (-> Unit) (:features :io :state)
+              -> Unit
+              :features :io :state
+        'pad2 $ %{} 'CodeEntry
+          :code $ quote $ defn pad2 (n)
+            fn-type $ Fn Number $ -> String
+            if (< n 10) (str |0 n) (str n)
+          :schema $ quote $ Fn Number (-> String)
+        'read-event-value $ %{} 'CodeEntry
+          :code $ quote $ defn read-event-value (e)
+            fn-type $ Fn RespoEvent (-> String) (:features :js-ffi)
+            let
+                dom-ev $ :event e
+              match
+                js-nullish->option $ dom-ev :target
+                (:none) |
+                (:some target) (target :value)
+          :schema $ quote $ Fn RespoEvent (-> String) (:features :js-ffi)
+        'tab-eq? $ %{} 'CodeEntry
+          :code $ quote $ defn tab-eq? (a b)
+            fn-type $ Fn TabKind TabKind $ -> Bool
+            = (tab-tag a) (tab-tag b)
+          :schema $ quote $ Fn TabKind TabKind (-> Bool)
+        'tab-tag $ %{} 'CodeEntry
+          :code $ quote $ defn tab-tag (t)
+            fn-type $ Fn TabKind $ -> Tag
+            match t
+              (:drops) :drops
+              (:account) :account
+          :schema $ quote $ Fn TabKind (-> Tag)
+      :ns $ %{} 'NsEntry $ :code
+        quote $ ns app.wasi.web-ui $ :require
+          app.wasi.domain :refer $ AuthUser DropRecord HealthInfo
+          app.wasi.web-types :refer $ AppStore AuthMode TabKind WebOp
+          respo.core :refer $ <> button defcomp div input keyed-> keyed-element span textarea
+          respo.schema :refer $ ChildPair Component Element RespoEvent

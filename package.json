@@ -1,17 +1,14 @@
 {
   "name": "timedrops",
   "version": "0.1.1",
-  "description": "Cumulo Workflow",
+  "description": "Timedrops - WASI HTTP + Unionid + Respo timestamp logger",
   "main": "index.js",
   "packageManager": "yarn@4.18.0",
   "scripts": {
-    "compile-page": "calcit calcit.cirru js",
+    "compile-page": "calcit calcit.cirru --entry web js",
     "release-page": "vite build --base=${VITE_BASE_URL:-./}",
-    "watch-page": "calcit calcit.cirru js -w",
-    "test": "calcit calcit.cirru --entry server test --require-match",
-    "run-server": "calcit calcit.cirru --entry server",
-    "build-wasi": "calcit calcit.cirru wasi --world realtime --entry wasi-server --emit-path .calcit/wasi-out/",
-    "run-wasi-server": "calcit calcit.cirru --entry wasi-host"
+    "watch-page": "calcit calcit.cirru --entry web js --watch",
+    "build-wasi": "calcit calcit.cirru wasi --world http --entry http --emit-path build/"
   },
   "repository": {
     "type": "git",

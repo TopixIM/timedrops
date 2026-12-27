@@ -1,0 +1,26 @@
+struct User {
+  id: int
+  username: text
+  nickname: text
+  password_hash: text
+  created_at_ms: int
+}
+
+struct Drop {
+  id: int
+  owner_username: text
+  text: text
+  dropped_at_ms: int
+}
+
+table users: User {
+  key id
+}
+
+table drops: Drop {
+  key id
+}
+
+create unique index users (username)
+
+create index drops (owner_username)

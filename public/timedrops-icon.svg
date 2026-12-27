@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="12%" y1="6%" x2="88%" y2="94%">
+      <stop offset="0%" stop-color="#8DD5FF" />
+      <stop offset="55%" stop-color="#58B3F8" />
+      <stop offset="100%" stop-color="#2679C8" />
+    </linearGradient>
+    <linearGradient id="mint" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#D4FCF2" />
+      <stop offset="100%" stop-color="#9BEFD9" />
+    </linearGradient>
+    <clipPath id="face">
+      <circle cx="256" cy="256" r="196" />
+    </clipPath>
+  </defs>
+  <rect x="16" y="16" width="480" height="480" rx="116" fill="url(#bg)" />
+  <g clip-path="url(#face)">
+    <circle cx="256" cy="256" r="196" fill="#FFFFFF" />
+    <path d="M256 60 A196 196 0 0 1 256 452 A98 98 0 0 1 256 256 A98 98 0 0 0 256 60 Z" fill="#82C6FF" />
+  </g>
+  <circle cx="256" cy="256" r="196" fill="none" stroke="url(#mint)" stroke-width="18" />
+  <!-- 12, 3, 6, 9 hour ticks -->
+  <line x1="256" y1="66" x2="256" y2="112" stroke="url(#mint)" stroke-width="14" stroke-linecap="round" />
+  <line x1="446" y1="256" x2="400" y2="256" stroke="url(#mint)" stroke-width="14" stroke-linecap="round" />
+  <line x1="256" y1="446" x2="256" y2="400" stroke="url(#mint)" stroke-width="14" stroke-linecap="round" />
+  <line x1="66" y1="256" x2="112" y2="256" stroke="url(#mint)" stroke-width="14" stroke-linecap="round" />
+  <!-- clock hands -->
+  <line x1="256" y1="256" x2="196" y2="366" stroke="url(#mint)" stroke-width="18" stroke-linecap="round" />
+  <line x1="256" y1="256" x2="294" y2="332" stroke="url(#mint)" stroke-width="18" stroke-linecap="round" />
+  <circle cx="256" cy="256" r="14" fill="url(#mint)" />
+</svg>
