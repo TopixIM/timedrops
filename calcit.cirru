@@ -4528,7 +4528,7 @@
                   if (= total-count 0)
                     div $ {} (:class-name |empty-state) (:inner-text "|还没有时间点滴，点击左侧「记录此刻」落下一滴吧。")
                     keyed->
-                      div $ {} $ :class-name |drop-list
+                      {} $ :class-name |drop-list
                       , cards
           :schema $ quote $ Fn AppStore (-> Element)
         'comp-mobile-tabbar $ %{} 'CodeEntry
