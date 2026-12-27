@@ -17,7 +17,8 @@
   "author": "jiyinyiyong",
   "license": "MIT",
   "dependencies": {
-    "dayjs": "^1.11.10"
+    "dayjs": "^1.11.10",
+    "uqr": "^0.1.3"
   },
   "devDependencies": {
     "bottom-tip": "^0.1.5",
