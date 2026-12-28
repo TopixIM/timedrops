@@ -2836,7 +2836,7 @@
               -> $ Result DropRecord UnidError
               :features :io
             let?
-                did $ db-next-id-from-query backend (str req-id |-next-did) "|from drops\naggregate { max_id = max id }"
+                did $ next-id-from-table backend (str req-id |-next-did) |drops
               let
                   d $ DropRecord :id did :owner-username owner :text text :dropped-at-ms dropped-at-ms
                   q $ with-params
@@ -2878,7 +2878,7 @@
         'db-find-user-by-username $ %{} 'CodeEntry
           :code $ quote $ defn db-find-user-by-username (backend req-id username)
             fn-type $ Fn UnidBackend String String
-              -> $ Result (Option UserRecord) UnidError
+              -> $ Result (Option AuthUserRecord) UnidError
               :features :io
             let
                 q $ with-params
@@ -2896,7 +2896,7 @@
                       (:ok u)
                         Result :ok $ Some u
           :schema $ quote $ Fn UnidBackend String String
-            -> $ Result (Option UserRecord) UnidError
+            -> $ Result (Option AuthUserRecord) UnidError
             :features :io
         'db-health $ %{} 'CodeEntry
           :code $ quote $ defn db-health (backend)
@@ -2910,12 +2910,12 @@
         'db-insert-user $ %{} 'CodeEntry
           :code $ quote $ defn db-insert-user (backend req-id username nickname password-hash now-ms)
             fn-type $ Fn UnidBackend String String String String Number
-              -> $ Result UserRecord UnidError
+              -> $ Result AuthUserRecord UnidError
               :features :io
             let?
-                uid $ db-next-id-from-query backend (str req-id |-next-uid) "|from users\naggregate { max_id = max id }"
+                uid $ next-id-from-table backend (str req-id |-next-uid) |users
               let
-                  user $ UserRecord :id uid :username username :nickname nickname :password-hash password-hash :created-at-ms now-ms
+                  user $ AuthUserRecord :id uid :username username :nickname nickname :password-hash password-hash :created-at-ms now-ms
                   q $ with-params
                     query-request (str req-id |-ins-user) "|insert users $user\nreturning"
                     {} $ |user $ encode-user-row user
@@ -2931,7 +2931,7 @@
                           Result :err $ decode-err msg
                         (:ok saved-user) (Result :ok saved-user)
           :schema $ quote $ Fn UnidBackend String String String String Number
-            -> $ Result UserRecord UnidError
+            -> $ Result AuthUserRecord UnidError
             :features :io
         'db-list-drops $ %{} 'CodeEntry
           :code $ quote $ defn db-list-drops (backend req-id owner)
@@ -2949,30 +2949,6 @@
                   []
           :schema $ quote $ Fn UnidBackend String String
             -> $ Result (List DropRecord) UnidError
-            :features :io
-        'db-next-id-from-query $ %{} 'CodeEntry
-          :code $ quote $ defn db-next-id-from-query (backend req-id query-src)
-            fn-type $ Fn UnidBackend String String
-              -> $ Result Number UnidError
-              :features :io
-            let
-                q $ query-request req-id query-src
-              let?
-                  resp $ execute-backend backend q
-                match
-                  .first $ :rows resp
-                  (:none) (Result :ok 1)
-                  (:some row)
-                    match (decode-opt-int-col row |max_id)
-                      (:err msg)
-                        Result :err $ decode-err msg
-                      (:ok max-opt)
-                        match max-opt
-                          (:none) (Result :ok 1)
-                          (:some max-val)
-                            Result :ok $ + max-val 1
-          :schema $ quote $ Fn UnidBackend String String
-            -> $ Result Number UnidError
             :features :io
         'db-update-drop $ %{} 'CodeEntry
           :code $ quote $ defn db-update-drop (backend req-id id owner text)
@@ -3046,9 +3022,10 @@
       :ns $ %{} 'NsEntry $ :code
         quote $ ns app.wasi.db $ :require
           app.wasi.config :refer $ AppConfig
-          app.wasi.domain :refer $ DropRecord UserRecord conflict-error decode-drop-row decode-opt-int-col decode-user-row encode-drop-row encode-user-row
+          app.wasi.domain :refer $ DropRecord conflict-error decode-drop-row decode-user-row encode-drop-row encode-user-row
+          calcit.web.auth-routes :refer $ AuthUserRecord
           calcit.web.http :refer $ ApiError bad-gateway bad-request with-error-request-id
-          unionid.client :refer $ UnidBackend execute-backend health-backend wasi-backend
+          unionid.client :refer $ UnidBackend execute-backend health-backend next-id-from-table wasi-backend
           unionid.protocol :refer $ HealthStatus UnidError query-request unid-error with-params
           unionid.wasi :refer $ default-client-config with-bearer-token
           unionid.wire :refer $ UnidValue unid-int unid-text
@@ -3062,9 +3039,6 @@
           :schema $ quote StructDef
         'HealthInfo $ %{} 'CodeEntry
           :code $ quote $ defstruct HealthInfo (:ok Bool) (:service String) (:db-ok Bool) (:read-only Bool)
-          :schema $ quote StructDef
-        'UserRecord $ %{} 'CodeEntry
-          :code $ quote $ defstruct UserRecord (:id Number) (:username String) (:nickname String) (:password-hash String) (:created-at-ms Number)
           :schema $ quote StructDef
         'conflict-error $ %{} 'CodeEntry
           :code $ quote $ defn conflict-error (msg)
@@ -3083,37 +3057,19 @@
               Result :ok $ DropRecord :id id :owner-username owner :text text :dropped-at-ms dropped-at-ms
           :schema $ quote $ Fn (Map String UnidValue)
             -> $ Result DropRecord String
-        'decode-opt-int-col $ %{} 'CodeEntry
-          :code $ quote $ defn decode-opt-int-col (row col)
-            fn-type $ Fn (Map String UnidValue) String $ ->
-              Result (Option Number) String
-            match (row-option row col)
-              (:err msg) (Result :err msg)
-              (:ok opt-val)
-                match opt-val
-                  (:none) (Result :ok None)
-                  (:some inner)
-                    let
-                        tmp $ {} $ |v inner
-                      match (row-safe-int tmp |v)
-                        (:err msg) (Result :err msg)
-                        (:ok n)
-                          Result :ok $ Some n
-          :schema $ quote $ Fn (Map String UnidValue) String
-            -> $ Result (Option Number) String
         'decode-user-row $ %{} 'CodeEntry
           :code $ quote $ defn decode-user-row (row)
             fn-type $ Fn (Map String UnidValue)
-              -> $ Result UserRecord String
+              -> $ Result AuthUserRecord String
             let?
                 id $ row-safe-int row |id
                 username $ row-text row |username
                 nickname $ row-text row |nickname
                 phc $ row-text row |password_hash
                 created-at-ms $ row-safe-int row |created_at_ms
-              Result :ok $ UserRecord :id id :username username :nickname nickname :password-hash phc :created-at-ms created-at-ms
+              Result :ok $ AuthUserRecord :id id :username username :nickname nickname :password-hash phc :created-at-ms created-at-ms
           :schema $ quote $ Fn (Map String UnidValue)
-            -> $ Result UserRecord String
+            -> $ Result AuthUserRecord String
         'drop->json $ %{} 'CodeEntry
           :code $ quote $ defn drop->json (d)
             fn-type $ Fn DropRecord $ -> JsonValue
@@ -3134,14 +3090,14 @@
           :schema $ quote $ Fn DropRecord (-> UnidValue)
         'encode-user-row $ %{} 'CodeEntry
           :code $ quote $ defn encode-user-row (u)
-            fn-type $ Fn UserRecord $ -> UnidValue
+            fn-type $ Fn AuthUserRecord $ -> UnidValue
             unid-record $ {}
               |id $ unid-int $ :id u
               |username $ unid-text $ :username u
               |nickname $ unid-text $ :nickname u
               |password_hash $ unid-text $ :password-hash u
               |created_at_ms $ unid-int $ :created-at-ms u
-          :schema $ quote $ Fn UserRecord (-> UnidValue)
+          :schema $ quote $ Fn AuthUserRecord (-> UnidValue)
         'expect-json-object $ %{} 'CodeEntry
           :code $ quote $ defn expect-json-object (doc)
             fn-type $ Fn JsonValue $ ->
@@ -3151,18 +3107,6 @@
               _ $ Result :err "|expected JSON object"
           :schema $ quote $ Fn JsonValue
             -> $ Result (Map String JsonValue) String
-        'has-whitespace-loop $ %{} 'CodeEntry
-          :code $ quote $ defn has-whitespace-loop (s i n)
-            fn-type $ Fn String Number Number $ -> Bool
-            if (>= i n) false $ match (.get s i)
-              (:none) false
-              (:some ch)
-                if
-                  or (= ch "| ")
-                    or (= ch "|\t")
-                      or (= ch "|\n") (= ch "|")
-                  , true $ recur s (+ i 1) n
-          :schema $ quote $ Fn String Number Number (-> Bool)
         'json->auth-user $ %{} 'CodeEntry
           :code $ quote $ defn json->auth-user (doc)
             fn-type $ Fn JsonValue $ -> (Result AuthUser String)
@@ -3275,28 +3219,6 @@
                   _ $ Result :err $ str "|field " k "| must be a string"
           :schema $ quote $ Fn (Map String JsonValue) String
             -> $ Result String String
-        'normalize-username $ %{} 'CodeEntry
-          :code $ quote $ defn normalize-username (raw)
-            fn-type $ Fn String $ -> (Result String String)
-            let
-                trimmed $ .trim raw "| "
-                n $ .len trimmed
-              cond
-                  < n 2
-                  Result :err "|username must be at least 2 characters"
-                (> n 32) (Result :err "|username must be at most 32 characters")
-                (has-whitespace-loop trimmed 0 n) (Result :err "|username cannot contain whitespace")
-                true $ Result :ok trimmed
-          :schema $ quote $ Fn String
-            -> $ Result String String
-        'user->public-json $ %{} 'CodeEntry
-          :code $ quote $ defn user->public-json (u)
-            fn-type $ Fn UserRecord $ -> JsonValue
-            JsonValue :object $ {}
-              |id $ JsonValue :number $ :id u
-              |username $ JsonValue :string $ :username u
-              |nickname $ JsonValue :string $ :nickname u
-          :schema $ quote $ Fn UserRecord (-> JsonValue)
         'validate-drop-text $ %{} 'CodeEntry
           :code $ quote $ defn validate-drop-text (raw)
             fn-type $ Fn String $ -> (Result String String)
@@ -3308,22 +3230,11 @@
                 Result :ok trimmed
           :schema $ quote $ Fn String
             -> $ Result String String
-        'validate-password $ %{} 'CodeEntry
-          :code $ quote $ defn validate-password (raw)
-            fn-type $ Fn String $ -> (Result String String)
-            let
-                n $ .len raw
-              cond
-                  < n 8
-                  Result :err "|password must be at least 8 characters"
-                (> n 128) (Result :err "|password must be at most 128 characters")
-                true $ Result :ok raw
-          :schema $ quote $ Fn String
-            -> $ Result String String
       :ns $ %{} 'NsEntry $ :code
         quote $ ns app.wasi.domain $ :require
+          calcit.web.auth-routes :refer $ AuthUserRecord
           calcit.web.http :refer $ ApiError
-          unionid.wire :refer $ UnidValue row-option row-safe-int row-text unid-int unid-record unid-text
+          unionid.wire :refer $ UnidValue row-safe-int row-text unid-int unid-record unid-text
     'app.wasi.http $ %{} 'FileEntry
       :defs $ {}
         'app-middlewares $ %{} 'CodeEntry
@@ -3347,23 +3258,31 @@
           :code $ quote $ defn app-routes (cfg backend)
             fn-type $ Fn AppConfig UnidBackend $ -> (List Route)
             let
+                auth-cfg $ default-auth-routes-config (:jwt-secret cfg) (:session-key cfg) (:cookie-name cfg)
+                  not $ :dev-mode cfg
+                  :invite-code cfg
                 auth-mw $ bearer-or-cookie-auth-middleware (:jwt-secret cfg) (:session-key cfg) (:cookie-name cfg)
                 public-routes $ []
                   Route :method (HttpMethod :get) :pattern |/health :handler $ make-health-handler backend
                   calcit.web.router/client-error-route
-                  Route :method (HttpMethod :post) :pattern |/api/auth/register :handler $ make-register-handler cfg backend
-                  Route :method (HttpMethod :post) :pattern |/api/auth/login :handler $ make-login-handler cfg backend
-                  Route :method (HttpMethod :post) :pattern |/api/auth/logout :handler $ make-logout-handler cfg
-                  Route :method (HttpMethod :post) :pattern |/api/auth/qr-exchange :handler $ make-qr-exchange-handler cfg backend
-                authed-routes $ wrap-routes ([] auth-mw)
+                auth-routes $ make-auth-routes auth-cfg
+                  fn (req-id username)
+                    fn-type $ Fn String String
+                      -> $ Result (Option AuthUserRecord) ApiError
+                      :features :io
+                    unid-res req-id $ db-find-user-by-username backend req-id username
+                  fn (req-id username nickname phc now-ms)
+                    fn-type $ Fn String String String String Number
+                      -> $ Result AuthUserRecord ApiError
+                      :features :io
+                    unid-res req-id $ db-insert-user backend req-id username nickname phc now-ms
+                drop-routes $ wrap-routes ([] auth-mw)
                   []
-                    Route :method (HttpMethod :get) :pattern |/api/auth/me :handler $ make-me-handler backend
-                    Route :method (HttpMethod :post) :pattern |/api/auth/qr-token :handler $ make-qr-token-handler cfg
                     Route :method (HttpMethod :get) :pattern |/api/drops :handler $ make-list-drops-handler backend
                     Route :method (HttpMethod :post) :pattern |/api/drops :handler $ make-create-drop-handler backend
                     Route :method (HttpMethod :put) :pattern |/api/drops/:id :handler $ make-update-drop-handler backend
                     Route :method (HttpMethod :delete) :pattern |/api/drops/:id :handler $ make-delete-drop-handler backend
-              .concat public-routes authed-routes
+              .concat public-routes auth-routes drop-routes
           :schema $ quote $ Fn AppConfig UnidBackend
             -> $ List Route
           :tests $ []
@@ -3537,35 +3456,6 @@
           :schema $ quote $ Fn AppConfig UnidBackend HttpRequest
             -> $ Result HttpResponse String
             :features :io
-        'issue-auth-response $ %{} 'CodeEntry
-          :code $ quote $ defn issue-auth-response (cfg ctx status user)
-            fn-type $ Fn AppConfig WebContext UInt16 UserRecord
-              -> $ Result HttpResponse ApiError
-              :features :io
-            let
-                now-ms $ now-epoch-ms
-                principal $ AuthPrincipal :subject (:username user) :roles ([] |user) :issued-at-ms now-ms :expires-at-ms (+ now-ms 2592000000) :session-id $ :request-id ctx
-              let?
-                  jwt $ map-err->api-error
-                    sign-jwt-hs256 (:jwt-secret cfg) principal
-                    fn (msg)
-                      fn-type $ Fn String $ -> ApiError
-                      internal-error $ str "|JWT signing error: " msg
-                  sealed-sid $ map-err->api-error
-                    seal-session (:session-key cfg) (:cookie-name cfg) principal
-                    fn (msg)
-                      fn-type $ Fn String $ -> ApiError
-                      internal-error $ str "|session seal error: " msg
-                let
-                    cookie-hdr $ set-cookie-header (:cookie-name cfg) sealed-sid $ session-cookie-spec cfg
-                    payload $ JsonValue :object $ {}
-                      |ok $ JsonValue :bool true
-                      |token $ JsonValue :string jwt
-                      |user $ user->public-json user
-                  Result :ok $ with-header (json-response status payload) (:name cookie-hdr) (:value cookie-hdr)
-          :schema $ quote $ Fn AppConfig WebContext UInt16 UserRecord
-            -> $ Result HttpResponse ApiError
-            :features :io
         'make-create-drop-handler $ %{} 'CodeEntry
           :code $ quote $ defn make-create-drop-handler (backend)
             fn-type $ Fn UnidBackend $ ->
@@ -3644,148 +3534,6 @@
                     |drops $ JsonValue :array $ .map drops drop->json
           :schema $ quote $ Fn UnidBackend
             -> $ Fn WebContext (-> HttpResponse) (:features :io)
-        'make-login-handler $ %{} 'CodeEntry
-          :code $ quote $ defn make-login-handler (cfg backend)
-            fn-type $ Fn AppConfig UnidBackend $ ->
-              Fn WebContext (-> HttpResponse) (:features :io)
-            result-handler $ fn (ctx)
-              fn-type $ Fn WebContext
-                -> $ Result HttpResponse ApiError
-                :features :io
-              let?
-                  doc $ read-json-body (:request ctx) 16384
-                  obj $ require-json-object doc
-                  raw-username $ json-req-str obj |username
-                  username $ or-bad-request $ normalize-username raw-username
-                  password $ json-req-str obj |password
-                  user-opt $ unid-res (:request-id ctx)
-                    db-find-user-by-username backend (:request-id ctx) username
-                  user $ option-or-err user-opt $ unauthorized "|invalid username or password"
-                  valid? $ map-err->api-error
-                    verify-password password $ :password-hash user
-                    fn (msg)
-                      fn-type $ Fn String $ -> ApiError
-                      internal-error $ str "|password verification error: " msg
-                  _ $ if valid? (Result :ok &unit)
-                    Result :err $ unauthorized "|invalid username or password"
-                issue-auth-response cfg ctx (assert-type 200 UInt16) user
-          :schema $ quote $ Fn AppConfig UnidBackend
-            -> $ Fn WebContext (-> HttpResponse) (:features :io)
-        'make-logout-handler $ %{} 'CodeEntry
-          :code $ quote $ defn make-logout-handler (cfg)
-            fn-type $ Fn AppConfig $ ->
-              Fn WebContext (-> HttpResponse) (:features :io)
-            fn (ctx)
-              fn-type $ Fn WebContext (-> HttpResponse) (:features :io)
-              let
-                  clr-hdr $ clear-cookie-header (:cookie-name cfg) (session-cookie-spec cfg)
-                  body $ JsonValue :object $ {}
-                    |ok $ JsonValue :bool true
-                    |request_id $ JsonValue :string $ :request-id ctx
-                with-header (ok-json body) (:name clr-hdr) (:value clr-hdr)
-          :schema $ quote $ Fn AppConfig
-            -> $ Fn WebContext (-> HttpResponse) (:features :io)
-        'make-me-handler $ %{} 'CodeEntry
-          :code $ quote $ defn make-me-handler (backend)
-            fn-type $ Fn UnidBackend $ ->
-              Fn WebContext (-> HttpResponse) (:features :io)
-            authed-handler $ fn (ctx principal)
-              fn-type $ Fn WebContext AuthPrincipal
-                -> $ Result HttpResponse ApiError
-                :features :io
-              let?
-                  user-opt $ unid-res (:request-id ctx)
-                    db-find-user-by-username backend (:request-id ctx) (:subject principal)
-                  user $ option-or-err user-opt $ unauthorized "|user not found"
-                Result :ok $ ok-json $ JsonValue :object
-                  {}
-                    |ok $ JsonValue :bool true
-                    |user $ user->public-json user
-          :schema $ quote $ Fn UnidBackend
-            -> $ Fn WebContext (-> HttpResponse) (:features :io)
-        'make-qr-exchange-handler $ %{} 'CodeEntry $ :code
-          quote $ defn make-qr-exchange-handler (cfg backend)
-            fn-type $ Fn AppConfig UnidBackend $ ->
-              Fn WebContext (-> HttpResponse) (:features :io)
-            result-handler $ fn (ctx)
-              fn-type $ Fn WebContext
-                -> $ Result HttpResponse ApiError
-                :features :io
-              let
-                  now-ms $ now-epoch-ms
-                let?
-                    doc $ read-json-body (:request ctx) 16384
-                    obj $ require-json-object doc
-                    token $ json-req-str obj |token
-                    username $ map-err->api-error
-                      verify-qr-login-token (:session-key cfg) token now-ms
-                      fn (_msg)
-                        fn-type $ Fn String $ -> ApiError
-                        unauthorized "|invalid or expired QR login token"
-                    user-opt $ unid-res (:request-id ctx)
-                      db-find-user-by-username backend (:request-id ctx) username
-                    user $ option-or-err user-opt $ unauthorized "|user not found"
-                  issue-auth-response cfg ctx (assert-type 200 UInt16) user
-        'make-qr-token-handler $ %{} 'CodeEntry $ :code
-          quote $ defn make-qr-token-handler (cfg)
-            fn-type $ Fn AppConfig $ ->
-              Fn WebContext (-> HttpResponse) (:features :io)
-            authed-handler $ fn (ctx principal)
-              fn-type $ Fn WebContext AuthPrincipal
-                -> $ Result HttpResponse ApiError
-                :features :io
-              let
-                  now-ms $ now-epoch-ms
-                  ttl-ms 120000
-                let?
-                    token $ map-err->api-error
-                      issue-qr-login-token (:session-key cfg) (:subject principal) now-ms ttl-ms
-                      fn (msg)
-                        fn-type $ Fn String $ -> ApiError
-                        internal-error $ str "|QR login token error: " msg
-                  Result :ok $ ok-json $ JsonValue :object
-                    {}
-                      |ok $ JsonValue :bool true
-                      |token $ JsonValue :string token
-                      |expires_in $ JsonValue :number 120
-                      |expires_at_ms $ JsonValue :number $ + now-ms ttl-ms
-        'make-register-handler $ %{} 'CodeEntry
-          :code $ quote $ defn make-register-handler (cfg backend)
-            fn-type $ Fn AppConfig UnidBackend $ ->
-              Fn WebContext (-> HttpResponse) (:features :io)
-            result-handler $ fn (ctx)
-              fn-type $ Fn WebContext
-                -> $ Result HttpResponse ApiError
-                :features :io
-              let?
-                  expected-invite $ option-or-err (:invite-code cfg)
-                    forbidden "|registration is closed: APP_INVITE_CODE is not configured"
-                  doc $ read-json-body (:request ctx) 16384
-                  obj $ require-json-object doc
-                  provided-invite $ map-err->api-error (json-req-str obj |invite_code)
-                    fn (_)
-                      fn-type $ Fn ApiError $ -> ApiError
-                      forbidden "|invite_code is required"
-                  _ $ if (verify-shared-secret expected-invite provided-invite) (Result :ok &unit)
-                    Result :err $ forbidden "|invalid invite_code"
-                  raw-username $ json-req-str obj |username
-                  username $ or-bad-request $ normalize-username raw-username
-                  raw-password $ json-req-str obj |password
-                  password $ or-bad-request $ validate-password raw-password
-                  raw-nick-str $ json-opt-str obj |nickname |
-                let
-                    raw-nick $ .trim raw-nick-str "| "
-                    nickname $ if (.empty? raw-nick) username raw-nick
-                  let?
-                      phc $ map-err->api-error (hash-password password)
-                        fn (msg)
-                          fn-type $ Fn String $ -> ApiError
-                          internal-error $ str "|Argon2id error: " msg
-                      saved-user $ unid-res (:request-id ctx)
-                        db-insert-user backend (:request-id ctx) username nickname phc $ now-epoch-ms
-                    issue-auth-response cfg ctx (assert-type 201 UInt16) saved-user
-          :schema $ quote $ Fn AppConfig UnidBackend
-            -> $ Fn WebContext (-> HttpResponse) (:features :io)
         'make-update-drop-handler $ %{} 'CodeEntry
           :code $ quote $ defn make-update-drop-handler (backend)
             fn-type $ Fn UnidBackend $ ->
@@ -3832,13 +3580,6 @@
             fn-type $ Fn $ -> Unit
             , &unit
           :schema $ quote $ Fn (-> Unit)
-        'session-cookie-spec $ %{} 'CodeEntry
-          :code $ quote $ defn session-cookie-spec (cfg)
-            fn-type $ Fn AppConfig $ -> CookieSpec
-            CookieSpec :path |/ :max-age (Some 2592000) :http-only true :secure
-              not $ :dev-mode cfg
-              , :same-site $ SameSite :lax
-          :schema $ quote $ Fn AppConfig (-> CookieSpec)
         'unid-res $ %{} 'CodeEntry
           :code $ quote $ defn unid-res (req-id res)
             map-err->api-error res $ fn (err)
@@ -3851,9 +3592,10 @@
         quote $ ns app.wasi.http $ :require
           app.wasi.config :refer $ AppConfig load-app-config
           app.wasi.db :refer $ db-create-drop db-delete-drop db-find-user-by-username db-health db-insert-user db-list-drops db-update-drop timedrops-wasi-backend unid-error->api-error
-          app.wasi.domain :refer $ UserRecord drop->json normalize-username user->public-json validate-drop-text validate-password
-          calcit.web.auth :refer $ AuthPrincipal hash-password issue-qr-login-token seal-session sign-jwt-hs256 verify-password verify-qr-login-token verify-shared-secret
-          calcit.web.http :refer $ ApiError CookieSpec SameSite clear-cookie-header created-json error-response forbidden internal-error json-opt-int json-opt-str json-req-str json-response map-err->api-error not-found ok-json option-or-err or-bad-request or-not-found parse-strict-int read-json-body require-json-object set-cookie-header unauthorized with-header
+          app.wasi.domain :refer $ drop->json validate-drop-text
+          calcit.web.auth :refer $ AuthPrincipal
+          calcit.web.auth-routes :refer $ AuthUserRecord default-auth-routes-config make-auth-routes
+          calcit.web.http :refer $ ApiError created-json error-response internal-error json-opt-int json-opt-str json-req-str map-err->api-error not-found ok-json or-bad-request or-not-found parse-strict-int read-json-body require-json-object
           calcit.web.router :refer $ CorsConfig Route WebContext authed-handler bearer-or-cookie-auth-middleware cors-middleware result-handler route-param security-headers-middleware serve-http wrap-routes
           unionid.client :refer $ UnidBackend
           unionid.protocol :refer $ UnidError
