@@ -17,6 +17,8 @@
   "author": "jiyinyiyong",
   "license": "MIT",
   "dependencies": {
+    "cirru-color": "^0.2.4",
+    "copy-text-to-clipboard": "^3.2.2",
     "dayjs": "^1.11.10",
     "uqr": "^0.1.3"
   },

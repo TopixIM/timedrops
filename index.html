@@ -564,6 +564,22 @@
       color: var(--md-on-surface-variant);
       font-size: 14px;
     }
+    .back-top-float {
+      position: fixed;
+      right: 18px;
+      bottom: calc(74px + env(safe-area-inset-bottom));
+      z-index: 45;
+      pointer-events: none;
+    }
+    .back-top-float button {
+      pointer-events: auto;
+    }
+    @media (min-width: 860px) {
+      .back-top-float {
+        right: 24px;
+        bottom: 24px;
+      }
+    }
   </style>
   <!-- Self-Hosted Frontend Error Reporter -> VictoriaLogs (app=<host>-web, layer=frontend) -->
   <script>

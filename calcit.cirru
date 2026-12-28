@@ -2944,9 +2944,11 @@
                   {} $ |owner $ unid-text owner
               let?
                   resp $ execute-backend backend q
-                decode-drop-rows-loop (:rows resp) 0
-                  .len $ :rows resp
-                  []
+                match
+                  map-decode-rows (:rows resp) decode-drop-row
+                  (:err msg)
+                    Result :err $ decode-err msg
+                  (:ok items) (Result :ok items)
           :schema $ quote $ Fn UnidBackend String String
             -> $ Result (List DropRecord) UnidError
             :features :io
@@ -2976,25 +2978,6 @@
           :schema $ quote $ Fn UnidBackend String Number String String
             -> $ Result (Option DropRecord) UnidError
             :features :io
-        'decode-drop-rows-loop $ %{} 'CodeEntry
-          :code $ quote $ defn decode-drop-rows-loop (rows idx n acc)
-            fn-type $ Fn
-              List $ Map String UnidValue
-              , Number Number (List DropRecord)
-                -> $ Result (List DropRecord) UnidError
-            if (>= idx n) (Result :ok acc)
-              match (.get rows idx)
-                (:none) (Result :ok acc)
-                (:some row)
-                  match (decode-drop-row row)
-                    (:err msg)
-                      Result :err $ decode-err msg
-                    (:ok d)
-                      recur rows (+ idx 1) n $ .append acc d
-          :schema $ quote $ Fn
-            List $ Map String UnidValue
-            , Number Number (List DropRecord)
-              -> $ Result (List DropRecord) UnidError
         'decode-err $ %{} 'CodeEntry
           :code $ quote $ defn decode-err (msg)
             fn-type $ Fn String $ -> UnidError
@@ -3028,7 +3011,7 @@
           unionid.client :refer $ UnidBackend execute-backend health-backend next-id-from-table wasi-backend
           unionid.protocol :refer $ HealthStatus UnidError query-request unid-error with-params
           unionid.wasi :refer $ default-client-config with-bearer-token
-          unionid.wire :refer $ UnidValue unid-int unid-text
+          unionid.wire :refer $ UnidValue map-decode-rows unid-int unid-text
     'app.wasi.domain $ %{} 'FileEntry
       :defs $ {}
         'AuthUser $ %{} 'CodeEntry
@@ -3602,9 +3585,8 @@
     'app.wasi.web $ %{} 'FileEntry
       :defs $ {}
         '*states $ %{} 'CodeEntry
-          :code $ quote $ defref *states
-            state-value $ {}
-          :schema $ quote $ Ref StateValue
+          :code $ quote $ defref *states (empty-states)
+          :schema $ quote $ Ref States
         '*store $ %{} 'CodeEntry
           :code $ quote $ defref *store initial-store
           :schema $ quote $ Ref AppStore
@@ -3637,7 +3619,7 @@
             match op
               (:states cursor next-state)
                 do
-                  reset! *states $ update-state-tree @*states cursor next-state
+                  reset! *states $ update-states-tree @*states cursor next-state
                   render-app!
               (:submit-auth) (handle-submit-auth!)
               (:logout) (handle-logout!)
@@ -3798,9 +3780,7 @@
           :code $ quote $ defn render-app! ()
             fn-type $ Fn (-> Unit) (:features :io :js-ffi :state)
             let
-                root-states $ bind-states-op @*states $ fn (cursor next-state)
-                  fn-type $ Fn (List CoordKey) StateValue (-> WebOp) (:features :state)
-                  WebOp :states cursor next-state
+                root-states $ bind-states-value-op @*states $ fn (cursor next-state) (WebOp :states cursor next-state)
               render-with! (mount-target)
                 fn () $ comp-app root-states @*store
                 , dispatch!
@@ -3820,11 +3800,11 @@
           app.wasi.web-types :refer $ AppStore WebOp apply-draft-op initial-store
           app.wasi.web-ui :refer $ comp-app
           respo.core :refer $ clear-cache! render-with!
+          respo.cursor :refer $ empty-states update-states-tree
           respo.dom :refer $ DomElement
           respo.ffi.browser :refer $ query-selector
-          respo.cursor :refer $ update-state-tree
-          respo.hooks :refer $ bind-states-op
-          respo.schema :refer $ CoordKey StateValue state-value
+          respo.hooks :refer $ bind-states-value-op
+          respo.schema :refer $ States
     'app.wasi.web-api $ %{} 'FileEntry
       :defs $ {}
         'create-drop! $ %{} 'CodeEntry
@@ -4191,7 +4171,7 @@
                           comp-drops-tab (>> states :drops) store
                         (:account) (comp-account-tab store user)
                       comp-mobile-tabbar store
-          :schema $ quote $ Fn States AppStore (-> Component) (:features :js-ffi :state)
+          :schema $ quote $ Fn States AppStore (-> Component) (:features :io :js-ffi :state)
         'comp-auth-panel $ %{} 'CodeEntry
           :code $ quote $ defn comp-auth-panel (store)
             fn-type $ Fn AppStore $ -> Element
@@ -4346,21 +4326,11 @@
                         button $ {} (:class-name "|btn btn-sm")
                           :disabled $ :busy? store
                           :inner-text "|取消"
-                          :on-click $ fn (_e d!)
-                            fn-type $ Fn RespoEvent
-                              Fn WebOp (-> Unit) (:features :io :state)
-                              -> Unit
-                              :features :io :state
-                            .turn-off! confirm-del d!
+                          :on-click $ on-turn-off-click confirm-del
                       button $ {} (:class-name "|btn btn-sm btn-danger")
                         :disabled $ :busy? store
                         :inner-text "|删除"
-                        :on-click $ fn (_e d!)
-                          fn-type $ Fn RespoEvent
-                            Fn WebOp (-> Unit) (:features :io :state)
-                            -> Unit
-                            :features :io :state
-                          .turn-on! confirm-del d!
+                        :on-click $ on-turn-on-click confirm-del
                 if editing?
                   div
                     {} $ :style $ {} (:display |flex) (:flex-direction |column) (:gap |10px)
@@ -4390,12 +4360,14 @@
           :schema $ quote $ Fn States AppStore DropRecord (Option Number) Bool (-> Element) (:features :js-ffi :state)
         'comp-drops-tab $ %{} 'CodeEntry
           :code $ quote $ defn comp-drops-tab (states store)
-            fn-type $ Fn States AppStore (-> Element) (:features :js-ffi :state)
+            fn-type $ Fn States AppStore (-> Element) (:features :io :js-ffi :state)
             let
                 drops $ :drops store
                 total-count $ .len drops
                 today-count $ count-today-drops drops
                 cards $ build-drop-cards-loop (>> states :cards) store drops 0 total-count $ []
+                scroll $ use-window-scroll (>> states :scroll)
+                  .with-sticky-threshold (scroll-options) 240
               div
                 {} $ :class-name |split-desktop
                 div
@@ -4447,7 +4419,11 @@
                     keyed->
                       {} $ :class-name |drop-list
                       , cards
-          :schema $ quote $ Fn States AppStore (-> Element) (:features :js-ffi :state)
+                  .ui scroll
+                  div
+                    {} $ :class-name |back-top-float
+                    comp-back-top scroll None
+          :schema $ quote $ Fn States AppStore (-> Element) (:features :io :js-ffi :state)
         'comp-mobile-tabbar $ %{} 'CodeEntry
           :code $ quote $ defn comp-mobile-tabbar (store)
             fn-type $ Fn AppStore $ -> Element
@@ -4646,6 +4622,7 @@
         quote $ ns app.wasi.web-ui $ :require
           app.wasi.domain :refer $ AuthUser DropRecord HealthInfo
           app.wasi.web-types :refer $ AppStore AuthMode TabKind WebOp
+          respo-ui.comp :refer $ comp-back-top
           respo.core :refer $ <> >> button defcomp div input keyed-> keyed-element span textarea
-          respo.hooks :refer $ use-toggle
+          respo.hooks :refer $ on-turn-off-click on-turn-on-click scroll-options use-toggle use-window-scroll
           respo.schema :refer $ ChildPair Component Element RespoEvent States
