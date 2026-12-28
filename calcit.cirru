@@ -3601,6 +3601,10 @@
           unionid.protocol :refer $ UnidError
     'app.wasi.web $ %{} 'FileEntry
       :defs $ {}
+        '*states $ %{} 'CodeEntry
+          :code $ quote $ defref *states
+            state-value $ {}
+          :schema $ quote $ Ref StateValue
         '*store $ %{} 'CodeEntry
           :code $ quote $ defref *store initial-store
           :schema $ quote $ Ref AppStore
@@ -3631,6 +3635,10 @@
           :code $ quote $ defn dispatch! (op)
             fn-type $ Fn WebOp (-> Unit) (:features :io :js-ffi :state)
             match op
+              (:states cursor next-state)
+                do
+                  reset! *states $ update-state-tree @*states cursor next-state
+                  render-app!
               (:submit-auth) (handle-submit-auth!)
               (:logout) (handle-logout!)
               (:submit-drop) (handle-submit-drop!)
@@ -3789,9 +3797,13 @@
         'render-app! $ %{} 'CodeEntry
           :code $ quote $ defn render-app! ()
             fn-type $ Fn (-> Unit) (:features :io :js-ffi :state)
-            render-with! (mount-target)
-              fn () $ comp-app @*store
-              , dispatch!
+            let
+                root-states $ bind-states-op @*states $ fn (cursor next-state)
+                  fn-type $ Fn (List CoordKey) StateValue (-> WebOp) (:features :state)
+                  WebOp :states cursor next-state
+              render-with! (mount-target)
+                fn () $ comp-app root-states @*store
+                , dispatch!
           :schema $ quote $ Fn (-> Unit) (:features :io :js-ffi :state)
         'set-error! $ %{} 'CodeEntry
           :code $ quote $ defn set-error! (msg)
@@ -3810,6 +3822,9 @@
           respo.core :refer $ clear-cache! render-with!
           respo.dom :refer $ DomElement
           respo.ffi.browser :refer $ query-selector
+          respo.cursor :refer $ update-state-tree
+          respo.hooks :refer $ bind-states-op
+          respo.schema :refer $ CoordKey StateValue state-value
     'app.wasi.web-api $ %{} 'FileEntry
       :defs $ {}
         'create-drop! $ %{} 'CodeEntry
@@ -4037,6 +4052,7 @@
           :schema $ quote EnumDef
         'WebOp $ %{} 'CodeEntry
           :code $ quote $ defenum WebOp (:set-auth-mode AuthMode) (:set-username String) (:set-password String) (:set-invite-code String) (:set-nickname String) (:submit-auth) (:logout) (:set-tab TabKind) (:set-note-draft String) (:submit-drop) (:start-edit-drop DropRecord) (:set-editing-text String) (:cancel-edit-drop) (:save-edit-drop) (:delete-drop Number) (:refresh-all) (:clear-banners)
+            :states (List CoordKey) StateValue
           :schema $ quote EnumDef
         'apply-draft-op $ %{} 'CodeEntry
           :code $ quote $ defn apply-draft-op (store op)
@@ -4070,6 +4086,7 @@
       :ns $ %{} 'NsEntry $ :code
         quote $ ns app.wasi.web-types $ :require
           app.wasi.domain :refer $ AuthUser DropRecord HealthInfo
+          respo.schema :refer $ CoordKey StateValue
     'app.wasi.web-ui $ %{} 'FileEntry
       :defs $ {}
         'QrLoginWindow $ %{} 'CodeEntry
@@ -4080,9 +4097,10 @@
             :names $ {} (:scan-qr-login! |__topixScanQrLogin) (:show-qr-login! |__topixShowQrLogin)
           :schema $ quote Trait
         'build-drop-cards-loop $ %{} 'CodeEntry
-          :code $ quote $ defn build-drop-cards-loop (store drops idx n acc)
-            fn-type $ Fn AppStore (List DropRecord) Number Number (List ChildPair)
+          :code $ quote $ defn build-drop-cards-loop (states store drops idx n acc)
+            fn-type $ Fn States AppStore (List DropRecord) Number Number (List ChildPair)
               -> $ List ChildPair
+              :features :js-ffi :state
             if (>= idx n) acc $ match (.get drops idx)
               (:none) acc
               (:some d)
@@ -4096,12 +4114,15 @@
                       (:none) false
                       (:some eid)
                         = eid $ :id d
-                    card $ comp-drop-card store d prev-ms-opt editing?
-                  recur store drops (+ idx 1) n $ .append acc $ keyed-element
+                    card $ comp-drop-card
+                      >> states $ :id d
+                      , store d prev-ms-opt editing?
+                  recur states store drops (+ idx 1) n $ .append acc $ keyed-element
                     str |drop- $ :id d
                     , card
-          :schema $ quote $ Fn AppStore (List DropRecord) Number Number (List ChildPair)
+          :schema $ quote $ Fn States AppStore (List DropRecord) Number Number (List ChildPair)
             -> $ List ChildPair
+            :features :js-ffi :state
         'comp-account-tab $ %{} 'CodeEntry
           :code $ quote $ defn comp-account-tab (store user)
             fn-type $ Fn AppStore AuthUser $ -> Element
@@ -4153,7 +4174,7 @@
                     :on-click $ on-op $ WebOp :logout
           :schema $ quote $ Fn AppStore AuthUser (-> Element)
         'comp-app $ %{} 'CodeEntry
-          :code $ quote $ defcomp comp-app (store)
+          :code $ quote $ defcomp comp-app (states store)
             div
               {} $ :class-name |app-shell
               comp-topbar store
@@ -4166,10 +4187,11 @@
                     div
                       {} $ :style $ {} (:display |flex) (:flex-direction |column) (:gap |14px)
                       match (:active-tab store)
-                        (:drops) (comp-drops-tab store)
+                        (:drops)
+                          comp-drops-tab (>> states :drops) store
                         (:account) (comp-account-tab store user)
                       comp-mobile-tabbar store
-          :schema $ quote $ Fn AppStore (-> Component) (:features :js-ffi)
+          :schema $ quote $ Fn States AppStore (-> Component) (:features :js-ffi :state)
         'comp-auth-panel $ %{} 'CodeEntry
           :code $ quote $ defn comp-auth-panel (store)
             fn-type $ Fn AppStore $ -> Element
@@ -4280,9 +4302,10 @@
                     span $ {}
           :schema $ quote $ Fn AppStore (-> Element)
         'comp-drop-card $ %{} 'CodeEntry
-          :code $ quote $ defn comp-drop-card (store d prev-ms-opt editing?)
-            fn-type $ Fn AppStore DropRecord (Option Number) Bool $ -> Element
+          :code $ quote $ defn comp-drop-card (states store d prev-ms-opt editing?)
+            fn-type $ Fn States AppStore DropRecord (Option Number) Bool (-> Element) (:features :js-ffi :state)
             let
+                confirm-del $ use-toggle (>> states :confirm-delete) false
                 gap-badge $ match prev-ms-opt
                   (:none)
                     span $ {} (:class-name |drop-gap) (:inner-text "|起点")
@@ -4307,10 +4330,37 @@
                         :disabled $ :busy? store
                         :inner-text "|编辑"
                         :on-click $ on-op $ WebOp :start-edit-drop d
-                    button $ {} (:class-name "|btn btn-sm btn-danger")
-                      :disabled $ :busy? store
-                      :inner-text "|删除"
-                      :on-click $ on-op $ WebOp :delete-drop (:id d)
+                    if (.on? confirm-del)
+                      div
+                        {} $ :class-name |row-wrap
+                        button $ {} (:class-name "|btn btn-sm btn-danger")
+                          :disabled $ :busy? store
+                          :inner-text "|确认删除"
+                          :on-click $ fn (_e d!)
+                            fn-type $ Fn RespoEvent
+                              Fn WebOp (-> Unit) (:features :io :state)
+                              -> Unit
+                              :features :io :state
+                            .turn-off! confirm-del d!
+                            d! $ WebOp :delete-drop $ :id d
+                        button $ {} (:class-name "|btn btn-sm")
+                          :disabled $ :busy? store
+                          :inner-text "|取消"
+                          :on-click $ fn (_e d!)
+                            fn-type $ Fn RespoEvent
+                              Fn WebOp (-> Unit) (:features :io :state)
+                              -> Unit
+                              :features :io :state
+                            .turn-off! confirm-del d!
+                      button $ {} (:class-name "|btn btn-sm btn-danger")
+                        :disabled $ :busy? store
+                        :inner-text "|删除"
+                        :on-click $ fn (_e d!)
+                          fn-type $ Fn RespoEvent
+                            Fn WebOp (-> Unit) (:features :io :state)
+                            -> Unit
+                            :features :io :state
+                          .turn-on! confirm-del d!
                 if editing?
                   div
                     {} $ :style $ {} (:display |flex) (:flex-direction |column) (:gap |10px)
@@ -4337,15 +4387,15 @@
                     div $ {} (:class-name |drop-text-empty) (:inner-text "|（无备注，仅记录时间点）")
                     div $ {} (:class-name |drop-text)
                       :inner-text $ :text d
-          :schema $ quote $ Fn AppStore DropRecord (Option Number) Bool (-> Element)
+          :schema $ quote $ Fn States AppStore DropRecord (Option Number) Bool (-> Element) (:features :js-ffi :state)
         'comp-drops-tab $ %{} 'CodeEntry
-          :code $ quote $ defn comp-drops-tab (store)
-            fn-type $ Fn AppStore $ -> Element
+          :code $ quote $ defn comp-drops-tab (states store)
+            fn-type $ Fn States AppStore (-> Element) (:features :js-ffi :state)
             let
                 drops $ :drops store
                 total-count $ .len drops
                 today-count $ count-today-drops drops
-                cards $ build-drop-cards-loop store drops 0 total-count $ []
+                cards $ build-drop-cards-loop (>> states :cards) store drops 0 total-count $ []
               div
                 {} $ :class-name |split-desktop
                 div
@@ -4397,7 +4447,7 @@
                     keyed->
                       {} $ :class-name |drop-list
                       , cards
-          :schema $ quote $ Fn AppStore (-> Element)
+          :schema $ quote $ Fn States AppStore (-> Element) (:features :js-ffi :state)
         'comp-mobile-tabbar $ %{} 'CodeEntry
           :code $ quote $ defn comp-mobile-tabbar (store)
             fn-type $ Fn AppStore $ -> Element
@@ -4596,5 +4646,6 @@
         quote $ ns app.wasi.web-ui $ :require
           app.wasi.domain :refer $ AuthUser DropRecord HealthInfo
           app.wasi.web-types :refer $ AppStore AuthMode TabKind WebOp
-          respo.core :refer $ <> button defcomp div input keyed-> keyed-element span textarea
-          respo.schema :refer $ ChildPair Component Element RespoEvent
+          respo.core :refer $ <> >> button defcomp div input keyed-> keyed-element span textarea
+          respo.hooks :refer $ use-toggle
+          respo.schema :refer $ ChildPair Component Element RespoEvent States
