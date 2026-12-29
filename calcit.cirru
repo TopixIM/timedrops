@@ -114,7 +114,9 @@
           :schema $ quote $ Fn (-> Unit) (:features :io :state)
         'mount-target $ %{} 'CodeEntry
           :code $ quote $ defn mount-target ()
-            .unwrap $ dom/query-selector |.app
+            match (dom/query-selector |.app)
+              (:some el) el
+              (:none) (raise "|Missing mount target: .app")
           :schema $ quote $ Fn (-> respo.dom/DomElement)
         'on-server-data $ %{} 'CodeEntry
           :code $ quote $ defn on-server-data (data)
@@ -124,28 +126,32 @@
                   if
                     and
                       = 2 $ .len items
-                      match
-                        .unwrap $ .get items 0
-                        (:tag s) (= s |patch)
-                        _ false
-                    match
-                      .unwrap $ .get items 1
-                      (:list raw-changes)
-                        match (edn-diff/edn->twig-changes raw-changes)
-                          (:err msg) (raise msg)
-                          (:ok changes)
-                            let
-                                base $ .unwrap-or @*wire-store $ edn-diff/TwigVal :nil
-                              match (edn-diff/try-patch-twig-val base changes)
-                                (:ok candidate)
-                                  let
-                                      decoded $ schema/decode-store candidate
-                                    reset! *wire-store $ Some candidate
-                                    reset! *store $ Some decoded
-                                    render-app!
-                                (:err error)
-                                  raise $ edn-diff/twig-patch-error-message error
-                      _ $ raise |Unsupported-server-message
+                      match (.get items 0)
+                        (:some head)
+                          match head
+                            (:tag s) (= s |patch)
+                            _ false
+                        (:none) false
+                    match (.get items 1)
+                      (:some payload)
+                        match payload
+                          (:list raw-changes)
+                            match (edn-diff/edn->twig-changes raw-changes)
+                              (:err msg) (raise msg)
+                              (:ok changes)
+                                let
+                                    base $ .unwrap-or @*wire-store $ edn-diff/TwigVal :nil
+                                  match (edn-diff/try-patch-twig-val base changes)
+                                    (:ok candidate)
+                                      let
+                                          decoded $ schema/decode-store candidate
+                                        reset! *wire-store $ Some candidate
+                                        reset! *store $ Some decoded
+                                        render-app!
+                                    (:err error)
+                                      raise $ edn-diff/twig-patch-error-message error
+                          _ $ raise |Unsupported-server-message
+                      (:none) (raise |Unsupported-server-message)
                     raise |Unsupported-server-message
                 _ $ raise |Expected-server-message-list
               (:ok _) &unit
@@ -159,15 +165,11 @@
         'reload! $ %{} 'CodeEntry
           :code $ quote $ defn reload! ()
             let
-                show-hud! $ js-cast hud! $ Fn String (JsNullish String) (-> Unit) (:features :js-ffi)
+                show-hud! $ js-cast hud! $ Fn String String (-> Unit) (:features :js-ffi)
               if
                 or (js-present? client-errors) (js-present? server-errors)
                 show-hud! |error $ str client-errors &newline server-errors
-                do
-                  show-hud! |inactive $ assert-type nil $ JsNullish String
-                  clear-cache!
-                  render-app!
-                  println |Code-updated
+                do (show-hud! |inactive |) (clear-cache!) (render-app!) (println |Code-updated)
             , &unit
           :schema $ quote $ Fn (-> Unit) (:features :io :js-ffi :state)
         'render-app! $ %{} 'CodeEntry
@@ -254,9 +256,10 @@
                                 :text $ :text message
                           {}
                           fn (info d!)
-                            d! $ app.schema/Op :session/remove-message $ decode-map-as
-                              .unwrap $ get info :id
-                              , 'String
+                            match (get info :id)
+                              (:some raw-id)
+                                d! $ app.schema/Op :session/remove-message $ decode-map-as raw-id 'String
+                              (:none) &unit
                         if dev?
                           Some $ comp-dev-reel $ :reel-length store
                           , None
@@ -794,10 +797,16 @@
               (:list items)
                 if
                   = 2 $ .len items
-                  let
-                      u $ edn->string $ .unwrap (.get items 0)
-                      p $ edn->string $ .unwrap (.get items 1)
-                    assert-type ([] u p) (Tuple String String)
+                  match (.get items 0)
+                    (:some raw-u)
+                      match (.get items 1)
+                        (:some raw-p)
+                          let
+                              u $ edn->string raw-u
+                              p $ edn->string raw-p
+                            assert-type ([] u p) (Tuple String String)
+                        (:none) (raise "|Expected 2-element credentials list")
+                    (:none) (raise "|Expected 2-element credentials list")
                   raise "|Expected 2-element credentials list"
               _ $ raise "|Expected credentials list"
           :schema $ quote $ Fn EdnValue
@@ -1261,10 +1270,16 @@
               (:list items)
                 if
                   = 2 $ .len items
-                  let?
-                      u $ try-edn->string $ .unwrap (.get items 0)
-                      p $ try-edn->string $ .unwrap (.get items 1)
-                    Result :ok $ assert-type ([] u p) (Tuple String String)
+                  match (.get items 0)
+                    (:some raw-u)
+                      match (.get items 1)
+                        (:some raw-p)
+                          let?
+                              u $ try-edn->string raw-u
+                              p $ try-edn->string raw-p
+                            Result :ok $ assert-type ([] u p) (Tuple String String)
+                        (:none) (Result :err "|Expected 2-element credentials list")
+                    (:none) (Result :err "|Expected 2-element credentials list")
                   Result :err "|Expected 2-element credentials list"
               _ $ Result :err "|Expected credentials list"
           :schema $ quote $ Fn EdnValue
@@ -1327,82 +1342,104 @@
           :code $ quote $ defn try-decode-op (raw)
             match raw
               (:list items)
-                if (empty? items) (Result :err "|Expected non-empty operation")
-                  let
-                      head $ .unwrap $ .get items 0
-                      len $ .len items
-                      op-name-res $ match head
-                        (:tag s) (Result :ok s)
-                        (:symbol s) (Result :ok s)
-                        _ $ Result :err "|Expected operation tag"
-                    let?
-                        op-name op-name-res
-                      match op-name
-                        |session/connect $ Result :ok $ Op :session/connect
-                        |session/disconnect $ Result :ok $ Op :session/disconnect
-                        |session/remove-message $ if (= 2 len)
-                          let
-                              payload $ .unwrap $ .get items 1
-                            match payload
-                              (:string id)
-                                Result :ok $ Op :session/remove-message id
-                              (:map m)
-                                if
-                                  every? (keys m)
-                                    fn (k)
-                                      match k
-                                        (:tag _) true
-                                        _ false
-                                  let?
-                                      id-v $ try-edn-req m |id
-                                      id $ try-edn->string id-v
+                match (.get items 0)
+                  (:none) (Result :err "|Expected non-empty operation")
+                  (:some head)
+                    let
+                        len $ .len items
+                        op-name-res $ match head
+                          (:tag s) (Result :ok s)
+                          (:symbol s) (Result :ok s)
+                          _ $ Result :err "|Expected operation tag"
+                      let?
+                          op-name op-name-res
+                        match op-name
+                          |session/connect $ Result :ok $ Op :session/connect
+                          |session/disconnect $ Result :ok $ Op :session/disconnect
+                          |session/remove-message $ if (= 2 len)
+                            match (.get items 1)
+                              (:some payload)
+                                match payload
+                                  (:string id)
                                     Result :ok $ Op :session/remove-message id
-                                  Result :err |Invalid-message-removal-payload
-                              _ $ Result :err |Invalid-message-removal-payload
-                          Result :err |Invalid-message-removal-payload
-                        |user/log-in $ if (= 2 len)
-                          let?
-                              creds $ try-decode-credentials $ .unwrap (.get items 1)
-                            Result :ok $ Op :user/log-in creds
-                          Result :err "|Expected credentials payload"
-                        |user/sign-up $ if (= 2 len)
-                          let?
-                              creds $ try-decode-credentials $ .unwrap (.get items 1)
-                            Result :ok $ Op :user/sign-up creds
-                          Result :err "|Expected credentials payload"
-                        |user/log-out $ Result :ok $ Op :user/log-out
-                        |router/change $ if (= 2 len)
-                          let?
-                              r $ try-decode-router $ .unwrap (.get items 1)
-                            Result :ok $ Op :router/change r
-                          Result :err "|Expected router payload"
-                        |timedrop/create-one $ if (= 2 len)
-                          let?
-                              m $ try-edn-map $ .unwrap (.get items 1)
-                              time-v $ try-edn-req m |time
-                              time $ try-edn->number time-v
-                              text-v $ try-edn-req m |text
-                              text $ try-edn->string text-v
-                            Result :ok $ Op :timedrop/create-one $ TimedropInput :time time :text text
-                          Result :err "|Expected timedrop payload"
-                        |timedrop/remove-one $ if (= 2 len)
-                          let?
-                              id $ try-edn->string $ .unwrap (.get items 1)
-                            Result :ok $ Op :timedrop/remove-one id
-                          Result :err "|Expected timedrop id"
-                        |states $ if (= 3 len)
-                          let?
-                              cursor $ match
-                                .unwrap $ .get items 1
-                                (:list xs) (Result :ok xs)
-                                _ $ Result :err "|Expected cursor list"
-                            Result :ok $ Op :states cursor $ .unwrap (.get items 2)
-                          Result :err "|Expected states payload"
-                        |effect/connect $ Result :ok $ Op :effect/connect
-                        |reel/reset $ Result :ok $ Op :reel/reset
-                        |reel/merge $ Result :ok $ Op :reel/merge
-                        |effect/persist $ Result :ok $ Op :effect/persist
-                        _ $ Result :err "|Unsupported operation"
+                                  (:map m)
+                                    if
+                                      every? (keys m)
+                                        fn (k)
+                                          match k
+                                            (:tag _) true
+                                            _ false
+                                      let?
+                                          id-v $ try-edn-req m |id
+                                          id $ try-edn->string id-v
+                                        Result :ok $ Op :session/remove-message id
+                                      Result :err |Invalid-message-removal-payload
+                                  _ $ Result :err |Invalid-message-removal-payload
+                              (:none) (Result :err |Invalid-message-removal-payload)
+                            Result :err |Invalid-message-removal-payload
+                          |user/log-in $ if (= 2 len)
+                            match (.get items 1)
+                              (:some payload)
+                                let?
+                                    creds $ try-decode-credentials payload
+                                  Result :ok $ Op :user/log-in creds
+                              (:none) (Result :err "|Expected credentials payload")
+                            Result :err "|Expected credentials payload"
+                          |user/sign-up $ if (= 2 len)
+                            match (.get items 1)
+                              (:some payload)
+                                let?
+                                    creds $ try-decode-credentials payload
+                                  Result :ok $ Op :user/sign-up creds
+                              (:none) (Result :err "|Expected credentials payload")
+                            Result :err "|Expected credentials payload"
+                          |user/log-out $ Result :ok $ Op :user/log-out
+                          |router/change $ if (= 2 len)
+                            match (.get items 1)
+                              (:some payload)
+                                let?
+                                    r $ try-decode-router payload
+                                  Result :ok $ Op :router/change r
+                              (:none) (Result :err "|Expected router payload")
+                            Result :err "|Expected router payload"
+                          |timedrop/create-one $ if (= 2 len)
+                            match (.get items 1)
+                              (:some payload)
+                                let?
+                                    m $ try-edn-map payload
+                                    time-v $ try-edn-req m |time
+                                    time $ try-edn->number time-v
+                                    text-v $ try-edn-req m |text
+                                    text $ try-edn->string text-v
+                                  Result :ok $ Op :timedrop/create-one $ TimedropInput :time time :text text
+                              (:none) (Result :err "|Expected timedrop payload")
+                            Result :err "|Expected timedrop payload"
+                          |timedrop/remove-one $ if (= 2 len)
+                            match (.get items 1)
+                              (:some payload)
+                                let?
+                                    id $ try-edn->string payload
+                                  Result :ok $ Op :timedrop/remove-one id
+                              (:none) (Result :err "|Expected timedrop id")
+                            Result :err "|Expected timedrop id"
+                          |states $ if (= 3 len)
+                            match (.get items 1)
+                              (:some raw-cursor)
+                                match (.get items 2)
+                                  (:some raw-state)
+                                    let?
+                                        cursor $ match raw-cursor
+                                          (:list xs) (Result :ok xs)
+                                          _ $ Result :err "|Expected cursor list"
+                                      Result :ok $ Op :states cursor raw-state
+                                  (:none) (Result :err "|Expected states payload")
+                              (:none) (Result :err "|Expected states payload")
+                            Result :err "|Expected states payload"
+                          |effect/connect $ Result :ok $ Op :effect/connect
+                          |reel/reset $ Result :ok $ Op :reel/reset
+                          |reel/merge $ Result :ok $ Op :reel/merge
+                          |effect/persist $ Result :ok $ Op :effect/persist
+                          _ $ Result :err "|Unsupported operation"
               _ $ Result :err "|Expected operation enum"
           :schema $ quote $ Fn EdnValue
             -> $ Result Op String
@@ -1654,9 +1691,9 @@
             let
                 now $ calcit.std.date/extract-time $ get-time!
               join-path $ [] calcit-dirname |backups
-                str $ .unwrap $ get now :month
+                str $ .unwrap-or (get now :month) 0
                 str
-                  .unwrap $ get now :day
+                  .unwrap-or (get now :day) 0
                   , |-snapshot.cirru
           :schema $ quote $ Fn (-> String)
         'main! $ %{} 'CodeEntry
@@ -3756,7 +3793,9 @@
         'mount-target $ %{} 'CodeEntry
           :code $ quote $ defn mount-target ()
             fn-type $ Fn (-> DomElement) (:features :js-ffi)
-            .unwrap $ query-selector |#app
+            match (query-selector |#app)
+              (:some el) el
+              (:none) (raise "|Missing mount target: #app")
           :schema $ quote $ Fn (-> DomElement) (:features :js-ffi)
         'on-authenticated! $ %{} 'CodeEntry
           :code $ quote $ defn on-authenticated! (user notice)
