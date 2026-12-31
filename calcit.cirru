@@ -4142,7 +4142,7 @@
                     , card
           :schema $ quote $ Fn States AppStore (List DropRecord) Number Number (List ChildPair)
             -> $ List ChildPair
-            :features :js-ffi :state
+            :features :io :js-ffi :state
         'comp-account-tab $ %{} 'CodeEntry
           :code $ quote $ defn comp-account-tab (store user)
             fn-type $ Fn AppStore AuthUser $ -> Element
@@ -4192,7 +4192,7 @@
                     :disabled $ :busy? store
                     :inner-text "|退出登录"
                     :on-click $ on-op $ WebOp :logout
-          :schema $ quote $ Fn AppStore AuthUser (-> Element)
+          :schema $ quote $ Fn AppStore AuthUser (-> Element) (:features :io)
         'comp-app $ %{} 'CodeEntry
           :code $ quote $ defcomp comp-app (states store)
             div
@@ -4299,7 +4299,7 @@
                         -> Unit
                         :features :io :js-ffi :state
                       .scan-qr-login! $ qr-login-window
-          :schema $ quote $ Fn AppStore (-> Element)
+          :schema $ quote $ Fn AppStore (-> Element) (:features :io)
         'comp-banners $ %{} 'CodeEntry
           :code $ quote $ defn comp-banners (store)
             fn-type $ Fn AppStore $ -> Element
@@ -4320,7 +4320,7 @@
                         :on-click $ on-op $ WebOp :clear-banners
                   (:none)
                     span $ {}
-          :schema $ quote $ Fn AppStore (-> Element)
+          :schema $ quote $ Fn AppStore (-> Element) (:features :io)
         'comp-drop-card $ %{} 'CodeEntry
           :code $ quote $ defn comp-drop-card (states store d prev-ms-opt editing?)
             fn-type $ Fn States AppStore DropRecord (Option Number) Bool (-> Element) (:features :js-ffi :state)
@@ -4397,7 +4397,7 @@
                     div $ {} (:class-name |drop-text-empty) (:inner-text "|（无备注，仅记录时间点）")
                     div $ {} (:class-name |drop-text)
                       :inner-text $ :text d
-          :schema $ quote $ Fn States AppStore DropRecord (Option Number) Bool (-> Element) (:features :js-ffi :state)
+          :schema $ quote $ Fn States AppStore DropRecord (Option Number) Bool (-> Element) (:features :io :js-ffi :state)
         'comp-drops-tab $ %{} 'CodeEntry
           :code $ quote $ defn comp-drops-tab (states store)
             fn-type $ Fn States AppStore (-> Element) (:features :io :js-ffi :state)
@@ -4485,7 +4485,7 @@
                     :on-click $ on-op $ WebOp :set-tab (TabKind :account)
                   span $ {} (:class-name |tab-indicator) (:inner-text "|☺")
                   span $ {} $ :inner-text "|账号"
-          :schema $ quote $ Fn AppStore (-> Element)
+          :schema $ quote $ Fn AppStore (-> Element) (:features :io)
         'comp-topbar $ %{} 'CodeEntry
           :code $ quote $ defn comp-topbar (store)
             fn-type $ Fn AppStore $ -> Element
@@ -4515,7 +4515,7 @@
                         :class-name $ if account? "|nav-btn nav-btn-active" |nav-btn
                         :inner-text $ :nickname user
                         :on-click $ on-op $ WebOp :set-tab (TabKind :account)
-          :schema $ quote $ Fn AppStore (-> Element)
+          :schema $ quote $ Fn AppStore (-> Element) (:features :io)
         'count-day-loop $ %{} 'CodeEntry
           :code $ quote $ defn count-day-loop (drops idx n target-day acc)
             fn-type $ Fn (List DropRecord) Number Number Number Number $ -> Number
