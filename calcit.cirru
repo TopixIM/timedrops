@@ -264,7 +264,7 @@
                           Some $ comp-dev-reel $ :reel-length store
                           , None
                     , 'respo.schema/ChildNode
-          :schema $ quote $ Fn schema/LocalState (Option schema/Store) (-> respo.schema/Component)
+          :schema $ quote $ Fn schema/LocalState (Option schema/Store) (-> respo.schema/Component) (:features :io :state)
         'comp-dev-reel $ %{} 'CodeEntry
           :code $ quote $ defcomp comp-dev-reel (size)
             div
@@ -291,7 +291,7 @@
                     Fn schema/ClientOp $ -> Unit
                     -> Unit
                   d! $ app.schema/Op :effect/persist
-          :schema $ quote $ Fn Number (-> respo.schema/Component)
+          :schema $ quote $ Fn Number (-> respo.schema/Component) (:features :io :state)
         'comp-offline $ %{} 'CodeEntry
           :code $ quote $ defcomp comp-offline ()
             div
@@ -314,14 +314,14 @@
                       -> Unit
                     d! $ app.schema/Op :effect/connect
                 <> "|No connection..." $ {} (:font-family ui/font-fancy) (:font-size 24)
-          :schema $ quote $ Fn (-> respo.schema/Component)
+          :schema $ quote $ Fn (-> respo.schema/Component) (:features :io :state)
         'comp-status-color $ %{} 'CodeEntry
           :code $ quote $ defcomp comp-status-color (color)
             div $ {} $ :style
               let
                   size 24
                 {} (:width size) (:height size) (:position :absolute) (:bottom 60) (:left 8) (:background-color color) (:border-radius |50%) (:opacity 0.6) (:pointer-events :none)
-          :schema $ quote $ Fn String (-> respo.schema/Component)
+          :schema $ quote $ Fn String (-> respo.schema/Component) (:features :io :state)
         'style-body $ %{} 'CodeEntry
           :code $ quote $ def style-body
             {} $ :padding "|8px 16px"
@@ -413,7 +413,7 @@
                     -> Unit
                     :features :io :state
                   d! $ app.schema/LocalOp :dashboard $ assoc state :pop? false
-          :schema $ quote $ Fn schema/DashboardState (Set String) (Map String schema/Timedrop) (-> respo.schema/Component)
+          :schema $ quote $ Fn schema/DashboardState (Set String) (Map String schema/Timedrop) (-> respo.schema/Component) (:features :io :state)
       :ns $ %{} 'NsEntry $ :code
         quote $ ns app.comp.dashboard $ :require
           hsl.core :refer $ hsl
@@ -433,7 +433,7 @@
         %{} 'CodeEntry
           :code $ quote $ defcomp comp-title (title)
             <> title $ {} (:font-family ui/font-fancy) (:font-size 20)
-          :schema $ quote $ Fn String (-> respo.schema/Component)
+          :schema $ quote $ Fn String (-> respo.schema/Component) (:features :io :state)
       :ns $ %{} 'NsEntry $ :code
         quote $ ns app.comp.kit $ :require
           hsl.core :refer $ hsl
@@ -480,7 +480,7 @@
                   span $ {} (:inner-text "|Log in")
                     :style $ merge ui/link
                     :on-click $ on-submit (:username state) (:password state) false
-          :schema $ quote $ Fn app.schema/LoginState (-> respo.schema/Component)
+          :schema $ quote $ Fn app.schema/LoginState (-> respo.schema/Component) (:features :io :state)
         'on-submit $ %{} 'CodeEntry
           :code $ quote $ defn on-submit (username password signup?)
             fn (event dispatch!)
@@ -534,7 +534,7 @@
                 <> $ if logged-in? |Me |Guest
                 space-x 8
                 <> $ str count-members
-          :schema $ quote $ Fn Bool Number (-> respo.schema/Component)
+          :schema $ quote $ Fn Bool Number (-> respo.schema/Component) (:features :io :state)
       :ns $ %{} 'NsEntry $ :code
         quote $ ns app.comp.navigation $ :require
           respo-ui.core :refer $ hsl
@@ -591,6 +591,7 @@
           :schema $ quote $ Fn schema/UserView
             Map Number $ Option String
             -> respo.schema/Component
+            :features :io :state
       :ns $ %{} 'NsEntry $ :code
         quote $ ns app.comp.profile $ :require
           respo-ui.core :refer $ hsl
@@ -645,7 +646,7 @@
                       -> Unit
                       :features :io :state
                     d! $ app.schema/LocalOp :confirm-remove (:id timedrop) false
-          :schema $ quote $ Fn Bool app.schema/Timedrop (-> respo.schema/Component)
+          :schema $ quote $ Fn Bool app.schema/Timedrop (-> respo.schema/Component) (:features :io :state)
       :ns $ %{} 'NsEntry $ :code
         quote $ ns app.comp.timedrop $ :require
           respo-ui.core :refer $ hsl
